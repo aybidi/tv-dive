@@ -1,16 +1,24 @@
 name: Build
 
+# Every push builds the app, tests it, and publishes it as the newest release.
+# The newest build is always at:
+#   https://github.com/<owner>/<repo>/releases/latest/download/tv-dive.apk
+
 on:
   push:
     branches: [main, "claude/**"]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+env:
+  VERSION_CODE: ${{ github.run_number }}
+  VERSION_NAME: 0.1.${{ github.run_number }}
 
 jobs:
   build:
@@ -25,14 +33,120 @@ jobs:
           java-version: "17"
           cache: gradle
 
+      - name: Pick the signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          SECRET_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "Signing with the private key from the repo secrets."
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            {
+              echo "KEYSTORE_FILE=$RUNNER_TEMP/release.p12"
+              echo "KEYSTORE_PASSWORD=$SECRET_KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=$SECRET_KEY_ALIAS"
+              echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+          else
+            echo "Signing with the shared key in signing/ (see the README)."
+            {
+              echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/signing/shared.p12"
+              echo "KEYSTORE_PASSWORD=tvdive-shared"
+              echo "KEY_ALIAS=tvdive"
+              echo "KEY_PASSWORD=tvdive-shared"
+            } >> "$GITHUB_ENV"
+          fi
+
       - name: Unit tests
         run: ./gradlew --no-daemon --stacktrace testDebugUnitTest
 
       - name: Build
-        run: ./gradlew --no-daemon --stacktrace assembleDebug
+        run: ./gradlew --no-daemon --stacktrace assembleRelease assembleDebug
+
+      - name: Check the APK
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk tv-dive.apk
+          ls -la tv-dive.apk
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --print-certs tv-dive.apk | head -4
+          "$tools/aapt2" dump badging tv-dive.apk | grep -E "^package|sdkVersion|leanback|uses-permission|launchable"
+
+      - name: Checks against the real services
+        continue-on-error: true
+        env:
+          LIVE_TESTS: "1"
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SONIOX_API_KEY: ${{ secrets.SONIOX_API_KEY }}
+        run: ./gradlew --no-daemon cleanTestDebugUnitTest testDebugUnitTest --tests "dev.tvdive.LiveNetworkTest"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: tv-dive-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: tv-dive-apk
+          path: |
+            tv-dive.apk
+            app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$VERSION_NAME"
+          {
+            echo "Built from \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA::7}."
+            echo
+            echo "To install or update, open this address in the Downloader app on the TV box:"
+            echo
+            echo "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/tv-dive.apk"
+          } > notes.md
+          gh release create "$tag" tv-dive.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "TV Dive $VERSION_NAME" --notes-file notes.md --latest \
+            || gh release upload "$tag" tv-dive.apk --repo "$GITHUB_REPOSITORY" --clobber
+
+  smoke:
+    name: Try it on an Android TV emulator
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tv-dive-apk
+          path: apk
+
+      - name: Turn on hardware acceleration for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run the app on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          SONIOX_API_KEY: ${{ secrets.SONIOX_API_KEY }}
+        with:
+          api-level: 34
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
+          script: bash ci/smoke.sh apk/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Print the screenshots into the log
+        if: always()
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/venv/bin/python" ci/shots.py smoke-out
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: smoke-test-output
+          path: smoke-out

@@ -131,6 +131,8 @@
 
         <TextView
             android:id="@+id/transcript"
+            android:textAlignment="textStart"
+            android:textDirection="firstStrong"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
@@ -141,6 +143,8 @@
 
         <TextView
             android:id="@+id/answer"
+            android:textAlignment="textStart"
+            android:textDirection="firstStrong"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"

@@ -66,9 +66,16 @@ class Mic(
         t.start()
     }
 
-    /** Asks the recording thread to stop. Does not block. */
-    fun stop() {
+    /** Asks the recording thread to stop, and waits up to [waitMs] for it to let go of the microphone. */
+    fun stop(waitMs: Long = 0) {
         running = false
+        val t = thread
+        if (waitMs > 0 && t != null && t !== Thread.currentThread()) {
+            try {
+                t.join(waitMs)
+            } catch (ignored: InterruptedException) {
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -149,7 +156,7 @@ class Mic(
                 totalBytes += n
                 if (!warnedSilent && !heardSomething && totalBytes > RATE * 2L * 2L) {
                     warnedSilent = true
-                    onInfo("the mic is sending pure silence. Check the mic switch on the box.")
+                    onInfo(SILENT_NOTE)
                 }
             }
         } catch (e: Exception) {
@@ -170,6 +177,7 @@ class Mic(
     companion object {
         const val RATE = 16000
         const val CHUNK_BYTES = 1600 // 50 ms of 16 kHz mono 16-bit audio
+        const val SILENT_NOTE = "the mic is sending pure silence"
 
         /** Maps loudness to 0..100 on a decibel scale: -60 dB is 0 and -10 dB is 100. */
         fun levelPercent(rms: Double): Int {

@@ -1,0 +1,594 @@
+package dev.tvdive
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.View
+import android.widget.ImageView
+import android.widget.ProgressBar
+import android.widget.TextView
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import org.json.JSONObject
+
+/**
+ * The one screen of the app. It sits see-through on top of whatever was playing:
+ * listen, show the words, ask Claude, do it, get out of the way.
+ */
+class MainActivity : Activity(), Hub.Listener {
+
+    private enum class State { IDLE, SETUP, LISTENING, FINISHING, THINKING, DONE, ANSWER, ERROR }
+
+    private lateinit var app: App
+    private lateinit var prefs: Prefs
+    private val ui = Handler(Looper.getMainLooper())
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private val brain: Brain by lazy { Brain(app.http, { prefs.claudeKey }, { prefs.claudeModel }) }
+    private val actions: Actions by lazy { Actions(this, app.http) }
+
+    private lateinit var setupPanel: View
+    private lateinit var setupSteps: TextView
+    private lateinit var setupUrl: TextView
+    private lateinit var setupKeys: TextView
+    private lateinit var setupLevel: ProgressBar
+    private lateinit var setupMic: TextView
+    private lateinit var setupHint: TextView
+    private lateinit var qr: ImageView
+    private lateinit var voicePanel: View
+    private lateinit var status: TextView
+    private lateinit var transcript: TextView
+    private lateinit var answer: TextView
+    private lateinit var level: ProgressBar
+    private lateinit var hint: TextView
+
+    private var state = State.IDLE
+
+    /** Goes up whenever a new round starts or the user cancels. Late callbacks from older rounds are ignored. */
+    @Volatile
+    private var session = 0
+
+    /** True while Claude's actions are running. Opening another app hides this screen, which must not cancel them. */
+    @Volatile
+    private var executing = false
+    private val gate = Any()
+
+    private var pendingLaunch = false
+    private var askedPermission = false
+    private var awaitingPermission = false
+    private var micSilent = false
+    private var heardText = ""
+    private var mic: Mic? = null
+    private var stt: SonioxClient? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private val timers = ArrayList<Runnable>()
+
+    // ---- Lifecycle ----
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        app = application as App
+        prefs = app.prefs
+        setContentView(R.layout.activity_main)
+        setupPanel = findViewById(R.id.setupPanel)
+        setupSteps = findViewById(R.id.setupSteps)
+        setupUrl = findViewById(R.id.setupUrl)
+        setupKeys = findViewById(R.id.setupKeys)
+        setupLevel = findViewById(R.id.setupLevel)
+        setupMic = findViewById(R.id.setupMic)
+        setupHint = findViewById(R.id.setupHint)
+        qr = findViewById(R.id.qr)
+        voicePanel = findViewById(R.id.voicePanel)
+        status = findViewById(R.id.status)
+        transcript = findViewById(R.id.transcript)
+        answer = findViewById(R.id.answer)
+        level = findViewById(R.id.level)
+        hint = findViewById(R.id.hint)
+        pendingLaunch = true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // The remote button was pressed again while this screen was already up.
+        pendingLaunch = true
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Hub.listener = this
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Start here, not in onCreate: Android only lets an app record once its screen is in front.
+        if (pendingLaunch) {
+            pendingLaunch = false
+            handleLaunch()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (Hub.listener === this) Hub.listener = null
+        Hub.state = "closed"
+        // The permission question may cover this screen for a moment. Stay put so the answer can arrive.
+        if (isChangingConfigurations || awaitingPermission) return
+        // Something else is on screen now. Stop listening, and never linger as an invisible screen.
+        synchronized(gate) {
+            if (!executing) session++
+        }
+        cancelWork()
+        if (!isFinishing) finish()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        cancelWork()
+        worker.shutdown()
+    }
+
+    private fun handleLaunch() {
+        when {
+            !prefs.hasKeys() -> showSetup()
+            state == State.LISTENING -> finishUtterance()
+            state == State.FINISHING || state == State.THINKING -> Unit
+            else -> startListening()
+        }
+    }
+
+    // ---- Setup screen ----
+
+    private fun showSetup() {
+        cancelWork()
+        newSession()
+        setState(State.SETUP)
+        voicePanel.visibility = View.GONE
+        setupPanel.visibility = View.VISIBLE
+        refreshSetup()
+        startMicCheck()
+    }
+
+    private fun refreshSetup() {
+        val ip = Net.localIp()
+        val port = app.server.port
+        if (ip == null || port == 0) {
+            setupSteps.text = "This box is not on Wi-Fi yet. Connect it in Settings, then open TV Dive again."
+            setupUrl.text = ""
+            qr.setImageBitmap(null)
+        } else {
+            val url = "http://" + ip + ":" + port + "/?t=" + prefs.token
+            setupSteps.text = "1. On your phone, on the same Wi-Fi, scan the code or open this address:"
+            setupUrl.text = url
+            qr.setImageBitmap(Qr.make(url, 600))
+        }
+        setupKeys.text = "2. Paste your two keys there and tap Save.\n\n" +
+            "Claude key: " + (if (prefs.claudeKey.isEmpty()) "missing" else "saved") + "\n" +
+            "Soniox key: " + (if (prefs.sonioxKey.isEmpty()) "missing" else "saved")
+        setupHint.text = if (prefs.hasKeys()) {
+            "Ready. Press OK on the remote, then speak."
+        } else {
+            "Waiting for the keys from your phone..."
+        }
+    }
+
+    /** Shows a live level bar so it is obvious whether the box can hear at all. */
+    private fun startMicCheck() {
+        if (!hasMicPermission()) {
+            setupMic.text = "The microphone is not allowed yet."
+            if (!askedPermission) {
+                askedPermission = true
+                awaitingPermission = true
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_FOR_SETUP)
+            }
+            return
+        }
+        stopMic()
+        val mine = session
+        setupMic.text = "Starting the microphone..."
+        val recorder = Mic(
+            this, prefs.micType,
+            onChunk = { },
+            onLevel = { value -> ui.post { if (session == mine) setupLevel.progress = value } },
+            onInfo = { info ->
+                Hub.micInfo = info
+                AppLog.add("mic", info)
+                ui.post { if (session == mine) setupMic.text = "Mic: $info" }
+            },
+            onError = { message ->
+                AppLog.add("mic", message)
+                ui.post { if (session == mine) setupMic.text = message }
+            }
+        )
+        mic = recorder
+        recorder.start()
+    }
+
+    // ---- Listening ----
+
+    private fun startListening() {
+        if (!hasMicPermission()) {
+            awaitingPermission = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_FOR_LISTENING)
+            return
+        }
+        cancelWork()
+        val mine = newSession()
+        setState(State.LISTENING)
+        heardText = ""
+        micSilent = false
+        setupPanel.visibility = View.GONE
+        voicePanel.visibility = View.VISIBLE
+        status.text = "Listening..."
+        transcript.text = ""
+        answer.text = ""
+        answer.visibility = View.GONE
+        level.visibility = View.VISIBLE
+        level.progress = 0
+        hint.text = "OK: done   Back: cancel"
+        askOthersToPause()
+
+        val client = SonioxClient(
+            app.http, prefs.sonioxKey, prefs.sonioxModel, prefs.languageList(),
+            object : SonioxClient.Listener {
+                override fun onText(text: String) {
+                    ui.post {
+                        if (session == mine && state == State.LISTENING) {
+                            heardText = text
+                            transcript.text = text
+                        }
+                    }
+                }
+
+                override fun onEndpoint() {
+                    // The speech service decided the sentence is over.
+                    ui.post {
+                        if (session == mine && state == State.LISTENING && heardText.isNotBlank()) {
+                            utteranceDone(heardText)
+                        }
+                    }
+                }
+
+                override fun onClosed(text: String, error: String?) {
+                    ui.post {
+                        if (session != mine) return@post
+                        if (state != State.LISTENING && state != State.FINISHING) return@post
+                        if (error != null) showError("Speech problem: $error") else utteranceDone(text)
+                    }
+                }
+            }
+        )
+        stt = client
+        client.start()
+
+        val recorder = Mic(
+            this, prefs.micType,
+            onChunk = { chunk -> client.sendAudio(chunk) },
+            onLevel = { value -> ui.post { if (session == mine) level.progress = value } },
+            onInfo = { info ->
+                Hub.micInfo = info
+                AppLog.add("mic", info)
+                if (info == Mic.SILENT_NOTE) {
+                    ui.post {
+                        if (session == mine && state == State.LISTENING) {
+                            micSilent = true
+                            hint.text = "The mic is sending silence. Check the mic switch on the box."
+                        }
+                    }
+                }
+            },
+            onError = { message ->
+                AppLog.add("mic", message)
+                ui.post { if (session == mine) showError(message) }
+            }
+        )
+        mic = recorder
+        recorder.start()
+
+        after(NO_SPEECH_MS) {
+            if (state == State.LISTENING && heardText.isBlank()) {
+                showError(
+                    if (micSilent) {
+                        "The microphone is sending silence. Check the mic switch on the box, then press OK."
+                    } else {
+                        "I didn't hear anything. Press OK and try again."
+                    }
+                )
+            }
+        }
+        after(MAX_LISTEN_MS) { finishUtterance() }
+    }
+
+    /** The user pressed OK (or time ran out): stop recording and wait briefly for the last words. */
+    private fun finishUtterance() {
+        if (state != State.LISTENING) return
+        val mine = session
+        setState(State.FINISHING)
+        status.text = "One moment..."
+        stopMic()
+        stt?.end()
+        after(FINISH_WAIT_MS) {
+            if (session == mine && state == State.FINISHING) utteranceDone(stt?.text() ?: heardText)
+        }
+    }
+
+    private fun utteranceDone(text: String) {
+        stopMic()
+        stt?.cancel()
+        stt = null
+        val said = text.trim()
+        AppLog.add("ui", "heard: \"$said\"")
+        if (said.isEmpty()) {
+            showError("I didn't catch that. Press OK and try again.")
+            return
+        }
+        think(said)
+    }
+
+    // ---- Thinking and doing ----
+
+    private fun think(said: String) {
+        val mine = session
+        setState(State.THINKING)
+        setupPanel.visibility = View.GONE
+        voicePanel.visibility = View.VISIBLE
+        status.text = "Thinking..."
+        transcript.text = said
+        answer.visibility = View.GONE
+        level.visibility = View.GONE
+        hint.text = "Back: cancel"
+
+        worker.execute {
+            try {
+                val labels = Apps.installed(this).map { it.label }
+                val result = brain.ask(said, labels, Hub.recent())
+                synchronized(gate) {
+                    if (session != mine) return@execute
+                    executing = true
+                }
+                if (result.calls.isEmpty()) {
+                    executing = false
+                    Hub.remember("\"$said\" -> answered in words")
+                    val reply = result.text.ifEmpty { "I'm not sure what to do with that." }
+                    ui.post { if (session == mine) showAnswer(reply) }
+                } else {
+                    val results = ArrayList<ActionResult>()
+                    for (call in result.calls) {
+                        if (session != mine) break
+                        results.add(actions.run(call))
+                    }
+                    executing = false
+                    Hub.remember("\"$said\" -> " + result.calls.joinToString("; ") { it.name + " " + it.input })
+                    ui.post { if (session == mine) showDone(results) }
+                }
+            } catch (e: BrainException) {
+                executing = false
+                val message = e.message ?: "Claude had a problem."
+                ui.post { if (session == mine) showError(message) }
+            } catch (e: Exception) {
+                executing = false
+                AppLog.add("ui", "unexpected: " + e.javaClass.simpleName + ": " + e.message)
+                ui.post { if (session == mine) showError("Something went wrong: " + (e.message ?: e.javaClass.simpleName)) }
+            }
+        }
+    }
+
+    private fun showDone(results: List<ActionResult>) {
+        if (isFinishing) return
+        val failed = results.filter { !it.ok }
+        if (failed.isNotEmpty()) {
+            showError(failed.joinToString("\n") { it.message })
+            return
+        }
+        letOthersResume()
+        setState(State.DONE)
+        status.text = "Done"
+        answer.visibility = View.VISIBLE
+        answer.text = results.joinToString("\n") { it.message }
+        level.visibility = View.GONE
+        hint.text = ""
+        after(if (results.any { it.opensSomething }) 700L else 1200L) { finish() }
+    }
+
+    private fun showAnswer(text: String) {
+        if (isFinishing) return
+        letOthersResume()
+        setState(State.ANSWER)
+        status.text = "TV Dive"
+        answer.visibility = View.VISIBLE
+        answer.text = text
+        level.visibility = View.GONE
+        hint.text = "OK: ask again   Back: close"
+        val words = text.trim().split(Regex("\\s+")).size
+        after((6000L + words * 450L).coerceAtMost(60000L)) { finish() }
+    }
+
+    private fun showError(message: String) {
+        AppLog.add("ui", "problem: $message")
+        if (isFinishing) return
+        cancelWork()
+        setState(State.ERROR)
+        setupPanel.visibility = View.GONE
+        voicePanel.visibility = View.VISIBLE
+        status.text = "Problem"
+        answer.visibility = View.VISIBLE
+        answer.text = message
+        level.visibility = View.GONE
+        hint.text = "OK: try again   Up: setup   Back: close"
+        after(30000L) { finish() }
+    }
+
+    // ---- Remote keys ----
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BUTTON_A -> {
+                if (event.repeatCount == 0) onOk()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_MENU -> {
+                if (state != State.SETUP && state != State.THINKING && state != State.FINISHING) {
+                    showSetup()
+                    return true
+                }
+            }
+            KeyEvent.KEYCODE_BACK -> {
+                // Close on key-up, so the app underneath never sees half of this key press.
+                event.startTracking()
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && event.isTracking && !event.isCanceled) {
+            close()
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    private fun onOk() {
+        when (state) {
+            State.SETUP -> {
+                if (prefs.hasKeys()) startListening() else setupHint.text = "Add both keys from your phone first."
+            }
+            State.LISTENING -> finishUtterance()
+            State.FINISHING, State.THINKING -> Unit
+            else -> if (prefs.hasKeys()) startListening() else showSetup()
+        }
+    }
+
+    private fun close() {
+        newSession()
+        cancelWork()
+        finish()
+    }
+
+    // ---- Commands from the phone page ----
+
+    override fun onTextCommand(text: String) {
+        ui.post {
+            if (isFinishing) return@post
+            AppLog.add("ui", "typed on phone: \"$text\"")
+            cancelWork()
+            newSession()
+            think(text)
+        }
+    }
+
+    override fun onToolCommand(name: String, input: JSONObject): String {
+        val result = actions.run(ToolCall(name, input))
+        // Same as after a spoken command: once another app is opening, get out of its way.
+        if (result.opensSomething) ui.postDelayed({ if (!isFinishing) finish() }, 700)
+        return (if (result.ok) "ok: " else "failed: ") + result.message
+    }
+
+    override fun onSettingsChanged() {
+        ui.post { if (state == State.SETUP) refreshSetup() }
+    }
+
+    // ---- Helpers ----
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        awaitingPermission = false
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        AppLog.add("ui", "microphone permission " + (if (granted) "granted" else "denied"))
+        when (requestCode) {
+            REQUEST_FOR_LISTENING -> {
+                if (granted) {
+                    startListening()
+                } else {
+                    showError("TV Dive needs the microphone. Allow it in Settings > Apps > TV Dive > Permissions.")
+                }
+            }
+            REQUEST_FOR_SETUP -> if (state == State.SETUP) startMicCheck()
+        }
+    }
+
+    private fun hasMicPermission(): Boolean =
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun setState(next: State) {
+        state = next
+        Hub.state = next.name.lowercase()
+        clearTimers()
+    }
+
+    private fun newSession(): Int = synchronized(gate) {
+        session++
+        session
+    }
+
+    /** Stops the microphone, the speech connection and any timers. Safe to call at any time. */
+    private fun cancelWork() {
+        clearTimers()
+        stopMic()
+        stt?.cancel()
+        stt = null
+        letOthersResume()
+    }
+
+    private fun stopMic() {
+        mic?.stop(400)
+        mic = null
+    }
+
+    private fun after(delayMs: Long, block: () -> Unit) {
+        val task = Runnable { block() }
+        timers.add(task)
+        ui.postDelayed(task, delayMs)
+    }
+
+    private fun clearTimers() {
+        for (task in timers) ui.removeCallbacks(task)
+        timers.clear()
+    }
+
+    /** Asks other apps to go quiet while we listen, so the TV's own sound does not drown the voice. */
+    private fun askOthersToPause() {
+        try {
+            val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val attributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(attributes)
+                .setOnAudioFocusChangeListener({ }, ui)
+                .build()
+            val granted = audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            focusRequest = request
+            AppLog.add("ui", "asked other apps to pause: " + (if (granted) "yes" else "no"))
+        } catch (e: Exception) {
+            AppLog.add("ui", "audio focus failed: " + e.message)
+        }
+    }
+
+    private fun letOthersResume() {
+        val request = focusRequest ?: return
+        focusRequest = null
+        try {
+            (getSystemService(Context.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(request)
+        } catch (ignored: Exception) {
+        }
+    }
+
+    companion object {
+        private const val REQUEST_FOR_LISTENING = 1
+        private const val REQUEST_FOR_SETUP = 2
+        private const val NO_SPEECH_MS = 9000L
+        private const val MAX_LISTEN_MS = 25000L
+        private const val FINISH_WAIT_MS = 3000L
+    }
+}

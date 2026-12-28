@@ -1,0 +1,79 @@
+package dev.tvdive
+
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+/**
+ * Talks to the real services. Skipped unless LIVE_TESTS=1, so a normal build never depends on the network.
+ * The last two tests also need real keys in ANTHROPIC_API_KEY and SONIOX_API_KEY.
+ */
+class LiveNetworkTest {
+    private fun live(): Boolean = System.getenv("LIVE_TESTS") == "1"
+
+    @Test
+    fun youtubeSearchFindsVideos() {
+        assumeTrue(live())
+        val http = OkHttpClient()
+        val searches = listOf(Pair("ARY News live", true), Pair("coke studio pasoori", false))
+        for ((query, liveOnly) in searches) {
+            val videos = YouTube.search(http, query, liveOnly)
+            println("YouTube \"$query\" liveOnly=$liveOnly -> " + videos.size + " videos")
+            for (video in videos.take(5)) {
+                println("  " + video.id + " live=" + video.live + " | " + video.title + " | " + video.channel)
+            }
+            assertTrue(videos.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun sonioxTurnsDownAMadeUpKey() {
+        assumeTrue(live())
+        val result = KeyCheck.soniox(OkHttpClient(), "made-up-key-for-testing", Prefs.DEFAULT_SONIOX_MODEL, listOf("ur", "en"))
+        println("Soniox with a made-up key -> $result")
+        assertTrue(result.startsWith("Soniox problem"))
+    }
+
+    @Test
+    fun claudeTurnsDownAMadeUpKey() {
+        assumeTrue(live())
+        val brain = Brain(OkHttpClient(), { "sk-ant-made-up-key-for-testing" }, { Prefs.DEFAULT_CLAUDE_MODEL })
+        val result = KeyCheck.claude(brain)
+        println("Claude with a made-up key -> $result")
+        assertTrue(result.contains("API key"))
+    }
+
+    @Test
+    fun claudeUnderstandsSpokenCommands() {
+        assumeTrue(live())
+        val key = System.getenv("ANTHROPIC_API_KEY") ?: ""
+        assumeTrue(key.isNotEmpty())
+        val brain = Brain(OkHttpClient(), { key }, { Prefs.DEFAULT_CLAUDE_MODEL })
+        val apps = listOf("Downloader", "Netflix", "Prime Video", "YouTube")
+        val expected = listOf(
+            Pair("یوٹیوب کھولو", "open_app"),
+            Pair("ARY News laga do", "play_youtube"),
+            Pair("awaz thori kam karo", "volume"),
+            Pair("pause", "media"),
+            Pair("Netflix pe Stranger Things chalao", "find_title"),
+            Pair("aaj kya din hai?", "")
+        )
+        for ((said, tool) in expected) {
+            val result = brain.ask(said, apps, emptyList())
+            println(said + " -> " + result.calls.joinToString("; ") { it.name + " " + it.input } + " | " + result.text)
+            assertEquals(tool, result.calls.firstOrNull()?.name ?: "")
+        }
+    }
+
+    @Test
+    fun sonioxAcceptsARealKey() {
+        assumeTrue(live())
+        val key = System.getenv("SONIOX_API_KEY") ?: ""
+        assumeTrue(key.isNotEmpty())
+        val result = KeyCheck.soniox(OkHttpClient(), key, Prefs.DEFAULT_SONIOX_MODEL, listOf("ur", "en"))
+        println("Soniox with the real key -> $result")
+        assertEquals("Soniox key works.", result)
+    }
+}

@@ -24,6 +24,10 @@ object Hub {
     @Volatile
     var micInfo: String = "not tested yet"
 
+    /** What the TV screen is doing right now (setup, listening, thinking, ...), for /status. */
+    @Volatile
+    var state: String = "closed"
+
     private val recentCommands = ArrayList<String>()
 
     /** A few earlier commands, so "louder" right after "play ARY News" makes sense to Claude. */
