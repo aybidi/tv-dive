@@ -36,6 +36,7 @@ class MainActivity : Activity(), Hub.Listener {
     private val actions: Actions by lazy { Actions(this, app.http) { stepAside() } }
 
     private lateinit var setupPanel: View
+    private lateinit var setupTitle: TextView
     private lateinit var setupSteps: TextView
     private lateinit var setupUrl: TextView
     private lateinit var setupKeys: TextView
@@ -79,6 +80,7 @@ class MainActivity : Activity(), Hub.Listener {
         prefs = app.prefs
         setContentView(R.layout.activity_main)
         setupPanel = findViewById(R.id.setupPanel)
+        setupTitle = findViewById(R.id.setupTitle)
         setupSteps = findViewById(R.id.setupSteps)
         setupUrl = findViewById(R.id.setupUrl)
         setupKeys = findViewById(R.id.setupKeys)
@@ -159,6 +161,7 @@ class MainActivity : Activity(), Hub.Listener {
     }
 
     private fun refreshSetup() {
+        setupTitle.text = "TV Dive setup  (version " + BuildConfig.VERSION_NAME + ")"
         val ip = Net.localIp()
         val port = app.server.port
         if (ip == null || port == 0) {
@@ -535,6 +538,17 @@ class MainActivity : Activity(), Hub.Listener {
 
     override fun onSettingsChanged() {
         ui.post { if (state == State.SETUP) refreshSetup() }
+    }
+
+    override fun onConfirmUpdate(question: Intent) {
+        ui.post {
+            if (isFinishing) return@post
+            try {
+                startActivity(question)
+            } catch (e: Exception) {
+                AppLog.add("update", "could not show the question: " + e.message)
+            }
+        }
     }
 
     // ---- Helpers ----

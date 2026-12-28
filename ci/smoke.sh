@@ -187,6 +187,33 @@ note "App log"
 open_app 2
 curl -s --max-time 10 "$BASE/log?t=$TOKEN" > "$OUT/app-log.txt"
 cat "$OUT/app-log.txt"
+
+note "Update itself from the newest release"
+# The build job has already published this run's release build, signed with the same key as this debug build.
+adb shell appops set "$PKG" REQUEST_INSTALL_PACKAGES allow
+updated() { adb shell dumpsys package "$PKG" | grep -m1 lastUpdateTime | tr -d '\r '; }
+before=$(updated)
+curl -s --max-time 15 "$BASE/?t=$TOKEN" | grep -o 'The TV has version[^<]*' || bad "the phone page does not show the version"
+open_app 3
+expect "the update request is accepted" "303" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST "$BASE/update?t=$TOKEN")"
+changed=no
+for i in $(seq 1 15); do
+  sleep 3
+  if [ "$(updated)" != "$before" ]; then changed=yes; break; fi
+  if [ "$i" = "4" ]; then shot 13-update-question; front; fi
+done
+shot 14-after-update
+adb logcat -d | grep 'TvDive' | grep -F '[update]' | tail -8
+if [ "$changed" = "yes" ]; then
+  echo "ok: Android installed the update ($before -> $(updated))"
+else
+  bad "the update was not installed"
+fi
+open_app 4
+after_update=$(status)
+echo "status after the update: $after_update"
+expect "the app runs after the update" '"screen_open":true' "$after_update"
+expect "the keys survived the update" '"claude_key":true' "$after_update"
 adb shell am force-stop "$PKG"
 
 note "Crash check"

@@ -92,6 +92,7 @@ class SonioxClient(
     private val accumulator = SttAccumulator()
     private val pending = ArrayList<ByteArray>()
     private var pendingBytes = 0
+    @Volatile
     private var socket: WebSocket? = null
     private var open = false
     private var endRequested = false
@@ -108,6 +109,7 @@ class SonioxClient(
         socket = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 synchronized(lock) {
+                    socket = webSocket
                     webSocket.send(config())
                     for (chunk in pending) webSocket.send(chunk.toByteString(0, chunk.size))
                     pending.clear()
@@ -154,10 +156,11 @@ class SonioxClient(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val code = response?.code ?: 0
+                AppLog.add("stt", "connection failed: HTTP " + code + ", " + t.javaClass.simpleName + ": " + t.message)
                 val message = when (code) {
                     401, 403 -> "Soniox did not accept the API key. Check it on the setup page."
-                    0 -> t.message ?: t.javaClass.simpleName
-                    else -> "HTTP $code from Soniox"
+                    0 -> "Could not reach the speech service. Check the internet connection."
+                    else -> "The speech service answered with an error ($code)."
                 }
                 close(message)
             }

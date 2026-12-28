@@ -56,6 +56,18 @@ class AppsTest {
     }
 
     @Test
+    fun comparesVersions() {
+        assertEquals(true, Versions.isNewer("0.1.10", "0.1.9"))
+        assertEquals(true, Versions.isNewer("v0.2.0", "0.1.99"))
+        assertEquals(true, Versions.isNewer("1.0", "0.9.9"))
+        assertEquals(false, Versions.isNewer("0.1.9", "0.1.9"))
+        assertEquals(false, Versions.isNewer("0.1.8", "0.1.9"))
+        assertEquals(false, Versions.isNewer("0.1", "0.1.0"))
+        assertEquals(false, Versions.isNewer("nightly", "0.1.9"))
+        assertEquals(false, Versions.isNewer("0.1.9", "0.1-dev"))
+    }
+
+    @Test
     fun countsEdits() {
         assertEquals(3, Apps.editDistance("kitten", "sitting"))
         assertEquals(0, Apps.editDistance("same", "same"))

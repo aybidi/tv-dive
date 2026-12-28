@@ -29,6 +29,8 @@ You speak to the box itself (it has microphones built in), not into the remote.
 
    `https://github.com/aybidi/tv-dive/releases/latest/download/tv-dive.apk`
 
+   Typing that with the remote is slow. The Google TV app on your phone has a remote with a keyboard, so you can paste it instead.
+
 3. When the download finishes, choose **Install**. The first time, the box asks you to allow Downloader to install apps. Choose **Settings** and turn it on for Downloader.
    - If it does not ask: go to Settings > System > About and press "Android TV OS build" seven times. Then go to Settings > Apps > Security & restrictions > Unknown sources and allow Downloader.
 4. Choose **Open**.

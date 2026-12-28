@@ -30,6 +30,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Same key as the release build when CI provides one, so one can be installed over the other.
+            if (keystorePath != null) signingConfig = signingConfigs.getByName("release")
+        }
         release {
             isMinifyEnabled = false
             signingConfig = if (keystorePath != null) {

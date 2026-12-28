@@ -72,6 +72,9 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
 
     private val pool: ExecutorService = Executors.newCachedThreadPool()
 
+    /** For small lookups that must not hold up the phone page. */
+    private val quickHttp: OkHttpClient = http.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
+
     /** A one-time message shown at the top of the next page load. */
     @Volatile
     private var flash: String? = null
@@ -156,6 +159,10 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
                 say(request.form()["text"] ?: "")
                 redirect(home)
             }
+            "POST /update" -> {
+                update()
+                redirect(home)
+            }
             "POST /act" -> {
                 val form = request.form()
                 text(200, act(form["name"] ?: "", form["input"] ?: "{}"))
@@ -230,6 +237,19 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
         }
         listener.onTextCommand(command.take(400))
         flash = "Sent to the TV: " + command.take(400)
+    }
+
+    private fun update() {
+        if (Hub.listener == null) {
+            flash = "Open TV Dive on the TV first, then tap Update again."
+            return
+        }
+        flash = "Getting the newest version. Watch the TV, it may ask you to confirm."
+        pool.execute {
+            val note = Updater.downloadAndInstall(ctx, http)
+            AppLog.add("update", note)
+            flash = note
+        }
     }
 
     private fun act(name: String, input: String): String {
@@ -311,6 +331,18 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
         sb.append("<form method=\"post\" action=\"/say?t=").append(token).append("\">")
         sb.append("<input name=\"text\" dir=\"auto\" placeholder=\"YouTube kholo\">")
         sb.append("<button type=\"submit\">Send to TV</button></form>")
+
+        sb.append("<h2>Update</h2>")
+        val latest = Updater.latestVersion(quickHttp)
+        val installed = BuildConfig.VERSION_NAME
+        val versionNote = when {
+            latest == null -> "The TV has version $installed. The newest version could not be looked up right now."
+            Versions.isNewer(latest, installed) -> "The TV has version $installed. Version $latest is ready."
+            else -> "The TV has version $installed, which is the newest."
+        }
+        sb.append("<p class=\"note\">").append(esc(versionNote)).append(" TV Dive must be open on the TV.</p>")
+        sb.append("<form method=\"post\" action=\"/update?t=").append(token).append("\">")
+        sb.append("<button type=\"submit\">Update the TV app</button></form>")
 
         sb.append("<p style=\"margin-top:30px\"><a href=\"/log?t=").append(token).append("\">Show the log</a></p>")
         sb.append("</body></html>")

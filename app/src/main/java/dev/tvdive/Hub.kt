@@ -1,5 +1,6 @@
 package dev.tvdive
 
+import android.content.Intent
 import org.json.JSONObject
 
 /**
@@ -15,6 +16,9 @@ object Hub {
         fun onToolCommand(name: String, input: JSONObject): String
 
         fun onSettingsChanged()
+
+        /** Android wants the user to confirm an update. Only a screen that is showing may open that question. */
+        fun onConfirmUpdate(question: Intent)
     }
 
     @Volatile
