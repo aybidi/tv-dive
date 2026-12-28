@@ -41,8 +41,7 @@ object Versions {
  */
 object Updater {
     private const val REPO = "aybidi/tv-dive"
-    private val ASSET = if (BuildConfig.DEBUG) "tv-dive-debug.apk" else "tv-dive.apk"
-    private val APK_URL = "https://github.com/$REPO/releases/latest/download/$ASSET"
+    private const val APK_URL = "https://github.com/$REPO/releases/latest/download/tv-dive.apk"
     private const val LATEST_URL = "https://api.github.com/repos/$REPO/releases/latest"
     private const val CACHE_MS = 10 * 60 * 1000L
 
