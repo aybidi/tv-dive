@@ -35,7 +35,7 @@ You speak to the box itself (it has microphones built in), not into the remote.
    - If it does not ask: go to Settings > System > About and press "Android TV OS build" seven times. Then go to Settings > Apps > Security & restrictions > Unknown sources and allow Downloader.
 4. Choose **Open**.
 
-To update later, download the same address again. Your keys stay saved.
+To update later, open the phone page (see below) and tap **Update the TV app**. The first time, the TV asks you to allow TV Dive to install apps. Or download the same address again with Downloader. Either way your keys stay saved.
 
 ## Set up
 
@@ -64,6 +64,7 @@ The address is shown on the setup screen. It lets you:
 
 - change the keys, the Claude model, the languages and the microphone
 - type a command instead of saying it (handy for testing)
+- update the app on the TV to the newest build
 - read the app's log when something goes wrong
 
 Anyone on your Wi-Fi who has the full address (it contains a random code) can open this page. The page is not encrypted, so only use it on your home network.

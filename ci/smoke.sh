@@ -190,17 +190,31 @@ cat "$OUT/app-log.txt"
 
 note "Update itself from the newest release"
 # The build job has already published this run's release build, signed with the same key as this debug build.
-adb shell appops set "$PKG" REQUEST_INSTALL_PACKAGES allow
 updated() { adb shell dumpsys package "$PKG" | grep -m1 lastUpdateTime | tr -d '\r '; }
 before=$(updated)
 curl -s --max-time 15 "$BASE/?t=$TOKEN" | grep -o 'The TV has version[^<]*' || bad "the phone page does not show the version"
+
+# First try, the way it goes on a new box: Android has not yet been told that TV Dive may install apps.
+open_app 3
+curl -s -o /dev/null --max-time 20 -X POST "$BASE/update?t=$TOKEN"
+sleep 9
+shot 13-update-question
+front
+adb logcat -d | grep 'TvDive' | grep -F '[update]' | tail -4
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+adb shell input keyevent KEYCODE_HOME
+sleep 2
+if [ "$(updated)" != "$before" ]; then echo "note: the first try already installed the update"; before=$(updated); fi
+
+# Second try, after the user has allowed it.
+adb shell appops set "$PKG" REQUEST_INSTALL_PACKAGES allow
 open_app 3
 expect "the update request is accepted" "303" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST "$BASE/update?t=$TOKEN")"
 changed=no
 for i in $(seq 1 15); do
   sleep 3
   if [ "$(updated)" != "$before" ]; then changed=yes; break; fi
-  if [ "$i" = "4" ]; then shot 13-update-question; front; fi
 done
 shot 14-after-update
 adb logcat -d | grep 'TvDive' | grep -F '[update]' | tail -8
