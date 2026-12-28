@@ -134,6 +134,13 @@ adb shell pm list packages | tr -d '\r' | grep -E 'youtube|katniss|tvlauncher|tv
 expect "TV Dive got out of the way" "false" "$(status | sed -n 's/.*"screen_open":\([a-z]*\).*/\1/p')"
 
 open_app 3
+result=$(act open_app '{"app":"YouTube"}')
+echo "open YouTube -> $result"
+expect "an installed app opens by its name" "ok: Opening YouTube" "$result"
+sleep 3
+front
+
+open_app 3
 echo "play on YouTube -> $(act play_youtube '{"query":"ARY News live","live":true}')"
 sleep 4
 shot 10-play-youtube

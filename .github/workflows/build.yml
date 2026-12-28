@@ -71,7 +71,7 @@ jobs:
           ls -la tv-dive.apk
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$tools/apksigner" verify --print-certs tv-dive.apk | head -4
-          "$tools/aapt2" dump badging tv-dive.apk | grep -E "^package|sdkVersion|leanback|uses-permission|launchable"
+          "$tools/aapt2" dump badging tv-dive.apk | grep -E "^package|^application:|sdkVersion|leanback|uses-permission|launchable"
 
       - name: Checks against the real services
         continue-on-error: true

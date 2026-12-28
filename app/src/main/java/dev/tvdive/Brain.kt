@@ -207,6 +207,14 @@ object BrainProtocol {
         else -> null
     }
 
+    /** What the API itself said went wrong, or "" when the reply is not in its usual error format. */
+    fun errorDetail(body: String): String = try {
+        val error = JSONObject(body).optJSONObject("error")
+        if (error == null) "" else (error.optString("type", "") + ": " + error.optString("message", "")).take(260)
+    } catch (e: Exception) {
+        ""
+    }
+
     /** A short, plain message for the TV screen. Never includes the key. */
     fun errorMessage(code: Int, body: String, model: String): String {
         val detail = try {
@@ -260,7 +268,7 @@ class Brain(http: OkHttpClient, private val key: () -> String, private val model
                 return BrainProtocol.parseResponse(text)
             }
             message = BrainProtocol.errorMessage(code, text, modelName)
-            AppLog.add("claude", "error: $message")
+            AppLog.add("claude", "the API said: " + BrainProtocol.errorDetail(text).ifEmpty { text.take(200) })
             attempt = BrainProtocol.nextAttempt(attempt, code) ?: break
         }
         throw BrainException(message)

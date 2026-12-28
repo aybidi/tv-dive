@@ -33,6 +33,7 @@ class LiveNetworkTest {
         assumeTrue(live())
         val result = KeyCheck.soniox(OkHttpClient(), "made-up-key-for-testing", Prefs.DEFAULT_SONIOX_MODEL, listOf("ur", "en"))
         println("Soniox with a made-up key -> $result")
+        println(AppLog.dump())
         assertTrue(result.startsWith("Soniox problem"))
     }
 
@@ -42,6 +43,7 @@ class LiveNetworkTest {
         val brain = Brain(OkHttpClient(), { "sk-ant-made-up-key-for-testing" }, { Prefs.DEFAULT_CLAUDE_MODEL })
         val result = KeyCheck.claude(brain)
         println("Claude with a made-up key -> $result")
+        println(AppLog.dump())
         assertTrue(result.contains("API key"))
     }
 

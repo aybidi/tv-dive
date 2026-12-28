@@ -116,6 +116,8 @@ class BrainTest {
         assertTrue(BrainProtocol.errorMessage(404, "{}", "claude-x").contains("claude-x"))
         assertTrue(BrainProtocol.errorMessage(529, "overloaded", "m").contains("trouble"))
         assertTrue(BrainProtocol.errorMessage(400, "not json", "m").startsWith("Claude rejected"))
+        assertEquals("invalid_request_error: Your credit balance is too low.", BrainProtocol.errorDetail(low))
+        assertEquals("", BrainProtocol.errorDetail("not json"))
     }
 
     @Test

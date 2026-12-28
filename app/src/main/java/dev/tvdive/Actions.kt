@@ -50,8 +50,12 @@ class Actions(private val activity: Activity, private val http: OkHttpClient, pr
             val ok = launch(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return if (ok) ActionResult(true, "Opening Settings", true) else ActionResult(false, "Settings did not open.", false)
         }
-        val match = Apps.find(name, Apps.installed(activity))
-            ?: return ActionResult(false, "I could not find an app called \"$name\" on this TV.", false)
+        val installed = Apps.installed(activity)
+        val match = Apps.find(name, installed)
+        if (match == null) {
+            AppLog.add("action", "apps on this TV: " + installed.joinToString(", ") { it.label })
+            return ActionResult(false, "I could not find an app called \"$name\" on this TV.", false)
+        }
         val intent = Apps.launchIntent(activity, match.pkg)
             ?: return ActionResult(false, match.label + " cannot be opened from here.", false)
         return if (launch(intent)) {
