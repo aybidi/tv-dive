@@ -1,0 +1,38 @@
+package dev.tvdive
+
+import org.json.JSONObject
+
+/**
+ * Connects the phone page (served from a background thread) to whatever screen is open on the TV.
+ * Starting other apps only works while our own screen is showing, so commands go through the open activity.
+ */
+object Hub {
+    interface Listener {
+        /** A command typed on the phone instead of spoken. */
+        fun onTextCommand(text: String)
+
+        /** Run one action directly, skipping speech and Claude. Returns a short result line. */
+        fun onToolCommand(name: String, input: JSONObject): String
+
+        fun onSettingsChanged()
+    }
+
+    @Volatile
+    var listener: Listener? = null
+
+    /** Which microphone Android gave us last time, for the phone page and the log. */
+    @Volatile
+    var micInfo: String = "not tested yet"
+
+    private val recentCommands = ArrayList<String>()
+
+    /** A few earlier commands, so "louder" right after "play ARY News" makes sense to Claude. */
+    @Synchronized
+    fun remember(line: String) {
+        recentCommands.add(line)
+        while (recentCommands.size > 4) recentCommands.removeAt(0)
+    }
+
+    @Synchronized
+    fun recent(): List<String> = ArrayList(recentCommands)
+}

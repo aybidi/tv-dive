@@ -1,0 +1,189 @@
+package dev.tvdive
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
+
+/** Names for the microphones Android reports, so the log and phone page are readable. */
+object MicInfo {
+    fun typeName(type: Int): String = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "built-in mic"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bluetooth"
+        AudioDeviceInfo.TYPE_USB_DEVICE -> "usb device"
+        AudioDeviceInfo.TYPE_USB_HEADSET -> "usb headset"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired headset"
+        AudioDeviceInfo.TYPE_REMOTE_SUBMIX -> "remote submix"
+        AudioDeviceInfo.TYPE_TELEPHONY -> "telephony"
+        AudioDeviceInfo.TYPE_HDMI -> "hdmi"
+        AudioDeviceInfo.TYPE_FM_TUNER -> "fm tuner"
+        AudioDeviceInfo.TYPE_TV_TUNER -> "tv tuner"
+        AudioDeviceInfo.TYPE_LINE_ANALOG -> "line in"
+        AudioDeviceInfo.TYPE_IP -> "ip"
+        AudioDeviceInfo.TYPE_BUS -> "bus"
+        else -> "type $type"
+    }
+
+    fun describe(device: AudioDeviceInfo?): String {
+        if (device == null) return "unknown device"
+        return typeName(device.type) + " \"" + device.productName + "\""
+    }
+
+    fun inputs(ctx: Context): List<AudioDeviceInfo> {
+        return try {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.getDevices(AudioManager.GET_DEVICES_INPUTS).toList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+}
+
+/**
+ * Records 16 kHz mono 16-bit audio on its own thread and hands out 50 ms chunks.
+ * All callbacks run on the recording thread.
+ */
+class Mic(
+    private val ctx: Context,
+    private val preferredType: Int,
+    private val onChunk: (ByteArray) -> Unit,
+    private val onLevel: (Int) -> Unit,
+    private val onInfo: (String) -> Unit,
+    private val onError: (String) -> Unit
+) {
+    @Volatile
+    private var running = false
+    private var thread: Thread? = null
+
+    fun start() {
+        if (running) return
+        running = true
+        val t = Thread({ record() }, "tvdive-mic")
+        thread = t
+        t.start()
+    }
+
+    /** Asks the recording thread to stop. Does not block. */
+    fun stop() {
+        running = false
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun record() {
+        val minBuffer = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val bufferSize = maxOf(minBuffer, RATE) // at least half a second of room
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.DEFAULT,
+            MediaRecorder.AudioSource.CAMCORDER,
+            MediaRecorder.AudioSource.UNPROCESSED
+        )
+
+        var recorder: AudioRecord? = null
+        var usedSource = -1
+        for (source in sources) {
+            try {
+                val candidate = AudioRecord(source, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufferSize)
+                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder = candidate
+                    usedSource = source
+                    break
+                }
+                candidate.release()
+            } catch (e: Exception) {
+                AppLog.add("mic", "source " + sourceName(source) + " failed: " + e.message)
+            }
+        }
+        if (recorder == null) {
+            running = false
+            onError("No microphone could be opened on this device.")
+            return
+        }
+
+        try {
+            if (preferredType > 0) {
+                val wanted = MicInfo.inputs(ctx).firstOrNull { it.type == preferredType }
+                if (wanted != null) recorder.setPreferredDevice(wanted)
+            }
+            recorder.startRecording()
+            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                onError("The microphone did not start. Another app may be using it.")
+                return
+            }
+            val routed = try {
+                recorder.routedDevice
+            } catch (e: Exception) {
+                null
+            }
+            onInfo("recording with " + sourceName(usedSource) + " from " + MicInfo.describe(routed))
+
+            val buffer = ByteArray(CHUNK_BYTES)
+            var totalBytes = 0L
+            var heardSomething = false
+            var warnedSilent = false
+            while (running) {
+                val n = recorder.read(buffer, 0, buffer.size)
+                if (n < 0) {
+                    onError("Microphone read error $n.")
+                    break
+                }
+                if (n == 0) continue
+
+                var sumSquares = 0.0
+                var i = 0
+                while (i + 1 < n) {
+                    val sample = (buffer[i].toInt() and 0xff) or (buffer[i + 1].toInt() shl 8)
+                    if (sample != 0) heardSomething = true
+                    sumSquares += (sample * sample).toDouble()
+                    i += 2
+                }
+                val samples = maxOf(n / 2, 1)
+                val rms = Math.sqrt(sumSquares / samples) / 32768.0
+                onLevel(levelPercent(rms))
+                onChunk(buffer.copyOf(n))
+
+                totalBytes += n
+                if (!warnedSilent && !heardSomething && totalBytes > RATE * 2L * 2L) {
+                    warnedSilent = true
+                    onInfo("the mic is sending pure silence. Check the mic switch on the box.")
+                }
+            }
+        } catch (e: Exception) {
+            onError("Microphone error: " + (e.message ?: e.javaClass.simpleName))
+        } finally {
+            try {
+                recorder.stop()
+            } catch (ignored: Exception) {
+            }
+            try {
+                recorder.release()
+            } catch (ignored: Exception) {
+            }
+            running = false
+        }
+    }
+
+    companion object {
+        const val RATE = 16000
+        const val CHUNK_BYTES = 1600 // 50 ms of 16 kHz mono 16-bit audio
+
+        /** Maps loudness to 0..100 on a decibel scale: -60 dB is 0 and -10 dB is 100. */
+        fun levelPercent(rms: Double): Int {
+            val db = 20.0 * Math.log10(rms + 1e-7)
+            return ((db + 60.0) * 2.0).toInt().coerceIn(0, 100)
+        }
+
+        fun sourceName(source: Int): String = when (source) {
+            MediaRecorder.AudioSource.VOICE_RECOGNITION -> "VOICE_RECOGNITION"
+            MediaRecorder.AudioSource.MIC -> "MIC"
+            MediaRecorder.AudioSource.DEFAULT -> "DEFAULT"
+            MediaRecorder.AudioSource.CAMCORDER -> "CAMCORDER"
+            MediaRecorder.AudioSource.UNPROCESSED -> "UNPROCESSED"
+            else -> "source $source"
+        }
+    }
+}
