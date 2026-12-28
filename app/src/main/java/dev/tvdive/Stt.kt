@@ -25,6 +25,8 @@ class SttAccumulator {
         private set
     var error: String? = null
         private set
+    var errorCode = 0
+        private set
     var language: String? = null
         private set
 
@@ -37,8 +39,13 @@ class SttAccumulator {
         if (message.has("error_code") || message.has("error_message") || message.has("error_type")) {
             val type = message.optString("error_type", "")
             val text = message.optString("error_message", "")
+            errorCode = message.optInt("error_code", 0)
             val joined = listOf(type, text).filter { it.isNotEmpty() }.joinToString(": ")
-            error = joined.ifEmpty { "error " + message.optInt("error_code") }
+            error = if (errorCode == 401 || type.startsWith("unauth")) {
+                "Soniox did not accept the API key. Check it on the setup page."
+            } else {
+                joined.ifEmpty { "error $errorCode" }
+            }
             return
         }
         val tokens = message.optJSONArray("tokens")
@@ -148,7 +155,7 @@ class SonioxClient(
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val code = response?.code ?: 0
                 val message = when (code) {
-                    401, 403 -> "the Soniox key was rejected ($code)"
+                    401, 403 -> "Soniox did not accept the API key. Check it on the setup page."
                     0 -> t.message ?: t.javaClass.simpleName
                     else -> "HTTP $code from Soniox"
                 }
@@ -199,6 +206,11 @@ class SonioxClient(
             if (closedNotified) return
             closedNotified = true
             heard = accumulator.text()
+            if (error != null && accumulator.errorCode == 400 && !plainSettings) {
+                // Soniox refused the session settings. Next time ask for the bare minimum.
+                plainSettings = true
+                AppLog.add("stt", "settings were refused, the next try uses plain settings")
+            }
         }
         try {
             socket?.close(1000, null)
@@ -215,14 +227,24 @@ class SonioxClient(
         o.put("sample_rate", Mic.RATE)
         o.put("num_channels", 1)
         if (languages.isNotEmpty()) o.put("language_hints", JSONArray(languages))
-        o.put("enable_language_identification", true)
-        o.put("enable_endpoint_detection", true)
-        o.put("max_endpoint_delay_ms", 1200)
+        if (!plainSettings) {
+            o.put("enable_language_identification", true)
+            // Lets Soniox tell us when the speaker has finished, so nobody has to press a key.
+            o.put("enable_endpoint_detection", true)
+            o.put("max_endpoint_delay_ms", 1500)
+        }
         return o.toString()
     }
 
     companion object {
         const val URL = "wss://stt-rt.soniox.com/transcribe-websocket"
         private const val MAX_PENDING_BYTES = Mic.RATE * 2 * 8 // eight seconds
+
+        /**
+         * Set when Soniox refuses the full session settings. Without them it still transcribes,
+         * but it no longer signals the end of a sentence, so the user presses OK when done.
+         */
+        @Volatile
+        var plainSettings = false
     }
 }

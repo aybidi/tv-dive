@@ -33,7 +33,7 @@ class MainActivity : Activity(), Hub.Listener {
     private val ui = Handler(Looper.getMainLooper())
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     private val brain: Brain by lazy { Brain(app.http, { prefs.claudeKey }, { prefs.claudeModel }) }
-    private val actions: Actions by lazy { Actions(this, app.http) }
+    private val actions: Actions by lazy { Actions(this, app.http) { stepAside() } }
 
     private lateinit var setupPanel: View
     private lateinit var setupSteps: TextView
@@ -105,6 +105,7 @@ class MainActivity : Activity(), Hub.Listener {
     override fun onStart() {
         super.onStart()
         Hub.listener = this
+        Hub.state = state.name.lowercase()
     }
 
     override fun onResume() {
@@ -171,13 +172,20 @@ class MainActivity : Activity(), Hub.Listener {
             qr.setImageBitmap(Qr.make(url, 600))
         }
         setupKeys.text = "2. Paste your two keys there and tap Save.\n\n" +
-            "Claude key: " + (if (prefs.claudeKey.isEmpty()) "missing" else "saved") + "\n" +
-            "Soniox key: " + (if (prefs.sonioxKey.isEmpty()) "missing" else "saved")
-        setupHint.text = if (prefs.hasKeys()) {
-            "Ready. Press OK on the remote, then speak."
-        } else {
-            "Waiting for the keys from your phone..."
+            "Claude key: " + keyNote(prefs.claudeKey.isEmpty(), Hub.claudeKeyOk) + "\n" +
+            "Soniox key: " + keyNote(prefs.sonioxKey.isEmpty(), Hub.sonioxKeyOk)
+        setupHint.text = when {
+            !prefs.hasKeys() -> "Waiting for the keys from your phone..."
+            Hub.claudeKeyOk == false || Hub.sonioxKeyOk == false -> "A key does not work. Your phone shows why."
+            else -> "Ready. Press OK on the remote, then speak."
         }
+    }
+
+    private fun keyNote(missing: Boolean, works: Boolean?): String = when {
+        missing -> "missing"
+        works == true -> "works"
+        works == false -> "saved, but it does not work"
+        else -> "saved"
     }
 
     /** Shows a live level bar so it is obvious whether the box can hear at all. */
@@ -194,8 +202,9 @@ class MainActivity : Activity(), Hub.Listener {
         stopMic()
         val mine = session
         setupMic.text = "Starting the microphone..."
+        AppLog.add("mic", "inputs Android reports: " + MicInfo.inputs(this).joinToString(", ") { MicInfo.describe(it) }.ifEmpty { "none" })
         val recorder = Mic(
-            this, prefs.micType,
+            this, prefs.micType, prefs.micSource, probe = true,
             onChunk = { },
             onLevel = { value -> ui.post { if (session == mine) setupLevel.progress = value } },
             onInfo = { info ->
@@ -203,6 +212,7 @@ class MainActivity : Activity(), Hub.Listener {
                 AppLog.add("mic", info)
                 ui.post { if (session == mine) setupMic.text = "Mic: $info" }
             },
+            onWorkingSource = { source -> rememberMicSource(source) },
             onError = { message ->
                 AppLog.add("mic", message)
                 ui.post { if (session == mine) setupMic.text = message }
@@ -227,7 +237,8 @@ class MainActivity : Activity(), Hub.Listener {
         micSilent = false
         setupPanel.visibility = View.GONE
         voicePanel.visibility = View.VISIBLE
-        status.text = "Listening..."
+        showStatus("Listening...", problem = false)
+        transcript.visibility = View.VISIBLE
         transcript.text = ""
         answer.text = ""
         answer.visibility = View.GONE
@@ -270,7 +281,7 @@ class MainActivity : Activity(), Hub.Listener {
         client.start()
 
         val recorder = Mic(
-            this, prefs.micType,
+            this, prefs.micType, prefs.micSource, probe = false,
             onChunk = { chunk -> client.sendAudio(chunk) },
             onLevel = { value -> ui.post { if (session == mine) level.progress = value } },
             onInfo = { info ->
@@ -285,6 +296,7 @@ class MainActivity : Activity(), Hub.Listener {
                     }
                 }
             },
+            onWorkingSource = { source -> rememberMicSource(source) },
             onError = { message ->
                 AppLog.add("mic", message)
                 ui.post { if (session == mine) showError(message) }
@@ -312,7 +324,7 @@ class MainActivity : Activity(), Hub.Listener {
         if (state != State.LISTENING) return
         val mine = session
         setState(State.FINISHING)
-        status.text = "One moment..."
+        showStatus("One moment...", problem = false)
         stopMic()
         stt?.end()
         after(FINISH_WAIT_MS) {
@@ -340,7 +352,8 @@ class MainActivity : Activity(), Hub.Listener {
         setState(State.THINKING)
         setupPanel.visibility = View.GONE
         voicePanel.visibility = View.VISIBLE
-        status.text = "Thinking..."
+        showStatus("Thinking...", problem = false)
+        transcript.visibility = View.VISIBLE
         transcript.text = said
         answer.visibility = View.GONE
         level.visibility = View.GONE
@@ -390,7 +403,8 @@ class MainActivity : Activity(), Hub.Listener {
         }
         letOthersResume()
         setState(State.DONE)
-        status.text = "Done"
+        showStatus("Done", problem = false)
+        hideEmptyTranscript()
         answer.visibility = View.VISIBLE
         answer.text = results.joinToString("\n") { it.message }
         level.visibility = View.GONE
@@ -402,7 +416,8 @@ class MainActivity : Activity(), Hub.Listener {
         if (isFinishing) return
         letOthersResume()
         setState(State.ANSWER)
-        status.text = "TV Dive"
+        showStatus("TV Dive", problem = false)
+        hideEmptyTranscript()
         answer.visibility = View.VISIBLE
         answer.text = text
         level.visibility = View.GONE
@@ -418,7 +433,8 @@ class MainActivity : Activity(), Hub.Listener {
         setState(State.ERROR)
         setupPanel.visibility = View.GONE
         voicePanel.visibility = View.VISIBLE
-        status.text = "Problem"
+        showStatus("Problem", problem = true)
+        hideEmptyTranscript()
         answer.visibility = View.VISIBLE
         answer.text = message
         level.visibility = View.GONE
@@ -474,6 +490,17 @@ class MainActivity : Activity(), Hub.Listener {
         finish()
     }
 
+    /**
+     * Closes the panel and hands the sound back while Claude's actions are still running.
+     * Media keys only work reliably on a player that is in front and not on hold.
+     */
+    private fun stepAside() {
+        runOnUiThread {
+            letOthersResume()
+            if (!isFinishing) finish()
+        }
+    }
+
     // ---- Commands from the phone page ----
 
     override fun onTextCommand(text: String) {
@@ -487,6 +514,19 @@ class MainActivity : Activity(), Hub.Listener {
     }
 
     override fun onToolCommand(name: String, input: JSONObject): String {
+        if (name == "show_text") {
+            // For checking how words look on this TV, for example Urdu script.
+            ui.post {
+                if (isFinishing) return@post
+                cancelWork()
+                newSession()
+                setupPanel.visibility = View.GONE
+                voicePanel.visibility = View.VISIBLE
+                transcript.text = input.optString("said", "")
+                showAnswer(input.optString("text", ""))
+            }
+            return "ok: shown"
+        }
         val result = actions.run(ToolCall(name, input))
         // Same as after a spoken command: once another app is opening, get out of its way.
         if (result.opensSomething) ui.postDelayed({ if (!isFinishing) finish() }, 700)
@@ -516,6 +556,16 @@ class MainActivity : Activity(), Hub.Listener {
         }
     }
 
+    private fun showStatus(text: String, problem: Boolean) {
+        status.text = text
+        status.setTextColor(if (problem) COLOR_PROBLEM else COLOR_STATUS)
+    }
+
+    /** Without words to show, the transcript line would leave an empty gap in the panel. */
+    private fun hideEmptyTranscript() {
+        transcript.visibility = if (transcript.text.isNullOrBlank()) View.GONE else View.VISIBLE
+    }
+
     private fun hasMicPermission(): Boolean =
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
@@ -537,6 +587,14 @@ class MainActivity : Activity(), Hub.Listener {
         stt?.cancel()
         stt = null
         letOthersResume()
+    }
+
+    /** Called from the recording thread the first time a source delivers real sound. */
+    private fun rememberMicSource(source: Int) {
+        if (prefs.micSource != source) {
+            prefs.micSource = source
+            AppLog.add("mic", "real sound is coming from " + Mic.sourceName(source) + ", using it from now on")
+        }
     }
 
     private fun stopMic() {
@@ -590,5 +648,7 @@ class MainActivity : Activity(), Hub.Listener {
         private const val NO_SPEECH_MS = 9000L
         private const val MAX_LISTEN_MS = 25000L
         private const val FINISH_WAIT_MS = 3000L
+        private const val COLOR_STATUS = 0xFF7FD4FF.toInt()
+        private const val COLOR_PROBLEM = 0xFFFFB86B.toInt()
     }
 }

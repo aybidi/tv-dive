@@ -17,8 +17,10 @@ class ActionResult(val ok: Boolean, val message: String, val opensSomething: Boo
 /**
  * Carries out Claude's tool calls on the TV.
  * Call [run] from a background thread: some actions use the network.
+ *
+ * [stepAside] must close the voice panel and give the sound back to the app underneath.
  */
-class Actions(private val activity: Activity, private val http: OkHttpClient) {
+class Actions(private val activity: Activity, private val http: OkHttpClient, private val stepAside: () -> Unit) {
 
     fun run(call: ToolCall): ActionResult {
         AppLog.add("action", call.name + " " + call.input.toString())
@@ -121,9 +123,21 @@ class Actions(private val activity: Activity, private val http: OkHttpClient) {
             else -> return ActionResult(false, "I don't know the playback action \"$action\".", false)
         }
         val audio = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        // While the voice panel is up, the player underneath is on hold: we took the sound, and some
+        // apps also wait while they are covered. A player in that state may ignore a key, or undo it
+        // when it gets the sound back. So: press pause once now (players that listen stay quiet), give
+        // the screen and the sound back, let the player settle, then press the key for real.
+        val stopping = action == "pause" || action == "stop"
+        if (stopping) pressMediaKey(audio, keyCode)
+        stepAside()
+        Thread.sleep(SETTLE_MS)
+        pressMediaKey(audio, keyCode)
+        return ActionResult(true, label, true)
+    }
+
+    private fun pressMediaKey(audio: AudioManager, keyCode: Int) {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-        return ActionResult(true, label, false)
     }
 
     private fun volume(action: String, steps: Int): ActionResult {
@@ -179,5 +193,10 @@ class Actions(private val activity: Activity, private val http: OkHttpClient) {
         }
         done.await(4, TimeUnit.SECONDS)
         return ok
+    }
+
+    companion object {
+        /** How long a player gets to come back to life before a media key is pressed. */
+        private const val SETTLE_MS = 800L
     }
 }

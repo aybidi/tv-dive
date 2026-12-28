@@ -56,8 +56,19 @@ class SttTest {
     @Test
     fun reportsErrors() {
         val acc = SttAccumulator()
-        acc.onMessage("""{"error_code":401,"error_type":"unauthorized","error_message":"Invalid API key.","request_id":"abc"}""")
-        assertEquals("unauthorized: Invalid API key.", acc.error)
+        acc.onMessage("""{"error_code":400,"error_type":"invalid_request","error_message":"Unknown field.","request_id":"abc"}""")
+        assertEquals("invalid_request: Unknown field.", acc.error)
+        assertEquals(400, acc.errorCode)
+    }
+
+    @Test
+    fun explainsARefusedKeyInPlainWords() {
+        val byCode = SttAccumulator()
+        byCode.onMessage("""{"error_code":401,"error_message":"Incorrect API key provided."}""")
+        assertTrue(byCode.error!!.contains("did not accept the API key"))
+        val byType = SttAccumulator()
+        byType.onMessage("""{"error_type":"unauthenticated","error_message":"Incorrect API key provided."}""")
+        assertTrue(byType.error!!.contains("did not accept the API key"))
     }
 
     @Test

@@ -46,6 +46,13 @@ class Prefs(ctx: Context) {
             sp.edit().putInt("mic_type", v).apply()
         }
 
+    /** The Android recording source that last delivered real sound, or -1 when not known yet. */
+    var micSource: Int
+        get() = sp.getInt("mic_source", -1)
+        set(v) {
+            sp.edit().putInt("mic_source", v).apply()
+        }
+
     /** Random secret in the setup link, so only someone who can see the TV screen can open the phone page. */
     val token: String
         @Synchronized get() {

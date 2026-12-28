@@ -112,9 +112,17 @@ note "Actions, run directly"
 expect "volume up" "ok: Volume up" "$(act volume '{"action":"up","steps":2}')"
 expect "mute" "ok: Muted" "$(act volume '{"action":"mute"}')"
 expect "unmute" "ok: Sound back on" "$(act volume '{"action":"unmute"}')"
-expect "pause" "ok: Paused" "$(act media '{"action":"pause"}')"
+act show_text '{"said":"آج کیا دن ہے؟","text":"آج پیر ہے، 28 دسمبر۔ Today is Monday."}' > /dev/null
+sleep 2
+shot 08b-urdu-answer
+expect "an answer is on screen" "answer" "$(state)"
 expect "unknown app" "failed: I could not find an app" "$(act open_app '{"app":"Definitely Not Installed"}')"
 expect "unknown tool" "failed: I don't know how" "$(act launch_rocket '{}')"
+
+expect "pause" "ok: Paused" "$(act media '{"action":"pause"}')"
+sleep 2
+expect "TV Dive steps aside for media keys" "false" "$(status | sed -n 's/.*"screen_open":\([a-z]*\).*/\1/p')"
+open_app 3
 
 result=$(act open_app '{"app":"Settings"}')
 echo "open Settings -> $result"

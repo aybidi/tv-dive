@@ -24,6 +24,13 @@ object Hub {
     @Volatile
     var micInfo: String = "not tested yet"
 
+    /** Result of the last key test: true works, false does not, null not tested yet. */
+    @Volatile
+    var claudeKeyOk: Boolean? = null
+
+    @Volatile
+    var sonioxKeyOk: Boolean? = null
+
     /** What the TV screen is doing right now (setup, listening, thinking, ...), for /status. */
     @Volatile
     var state: String = "closed"

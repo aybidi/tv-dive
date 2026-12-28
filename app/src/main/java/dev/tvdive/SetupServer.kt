@@ -18,13 +18,21 @@ import org.json.JSONObject
 object KeyCheck {
     fun claude(brain: Brain): String = try {
         brain.ask("Say hello.", emptyList(), emptyList())
-        "Claude key works."
+        OK_CLAUDE
     } catch (e: Exception) {
         "Claude problem: " + (e.message ?: "unknown")
     }
 
     /** Opens a real speech session, sends half a second of silence and sees whether Soniox accepts it. */
     fun soniox(http: OkHttpClient, key: String, model: String, languages: List<String>): String {
+        val wasPlain = SonioxClient.plainSettings
+        val first = sonioxOnce(http, key, model, languages)
+        // If the session settings were refused, the client has switched to plain ones. Try those right away.
+        if (!wasPlain && SonioxClient.plainSettings) return sonioxOnce(http, key, model, languages)
+        return first
+    }
+
+    private fun sonioxOnce(http: OkHttpClient, key: String, model: String, languages: List<String>): String {
         val done = CountDownLatch(1)
         var problem: String? = null
         val client = SonioxClient(
@@ -46,8 +54,11 @@ object KeyCheck {
             return "Soniox did not answer in time."
         }
         val found = problem
-        return if (found == null) "Soniox key works." else "Soniox problem: $found"
+        return if (found == null) OK_SONIOX else "Soniox problem: $found"
     }
+
+    const val OK_CLAUDE = "Claude key works."
+    const val OK_SONIOX = "Soniox key works."
 }
 
 /**
@@ -172,6 +183,8 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
                 ", soniox key " + (if (prefs.sonioxKey.isEmpty()) "missing" else "set") +
                 ", model " + prefs.claudeModel + ", languages " + prefs.languages + ", mic type " + prefs.micType
         )
+        Hub.claudeKeyOk = null
+        Hub.sonioxKeyOk = null
         Hub.listener?.onSettingsChanged()
 
         // Try both keys at once so the phone gets an answer within a few seconds.
@@ -179,20 +192,29 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
         notes.add("Saved.")
         val claude = if (prefs.claudeKey.isEmpty()) null else pool.submit(Callable { KeyCheck.claude(Brain(http, { prefs.claudeKey }, { prefs.claudeModel })) })
         val soniox = if (prefs.sonioxKey.isEmpty()) null else pool.submit(Callable { KeyCheck.soniox(http, prefs.sonioxKey, prefs.sonioxModel, prefs.languageList()) })
-        for (check in listOf(claude, soniox)) {
-            if (check == null) continue
-            notes.add(
-                try {
-                    check.get(40, TimeUnit.SECONDS)
-                } catch (e: Exception) {
-                    "A key check did not finish."
-                }
-            )
+        if (claude != null) {
+            val note = waitFor(claude)
+            Hub.claudeKeyOk = note == KeyCheck.OK_CLAUDE
+            notes.add(note)
+        } else {
+            notes.add("The Claude key is still missing.")
         }
-        if (prefs.claudeKey.isEmpty()) notes.add("The Claude key is still missing.")
-        if (prefs.sonioxKey.isEmpty()) notes.add("The Soniox key is still missing.")
+        if (soniox != null) {
+            val note = waitFor(soniox)
+            Hub.sonioxKeyOk = note == KeyCheck.OK_SONIOX
+            notes.add(note)
+        } else {
+            notes.add("The Soniox key is still missing.")
+        }
         AppLog.add("setup", notes.joinToString(" "))
         flash = notes.joinToString(" ")
+        Hub.listener?.onSettingsChanged()
+    }
+
+    private fun waitFor(check: java.util.concurrent.Future<String>): String = try {
+        check.get(40, TimeUnit.SECONDS)
+    } catch (e: Exception) {
+        "A key check did not finish."
     }
 
     private fun say(raw: String) {
