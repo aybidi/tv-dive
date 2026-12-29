@@ -8,8 +8,11 @@ import android.provider.Settings
 import android.view.KeyEvent
 import okhttp3.OkHttpClient
 
-/** What happened when an action ran. [opensSomething] is true when another app is now on screen. */
-class ActionResult(val ok: Boolean, val message: String, val opensSomething: Boolean)
+/**
+ * What happened when an action ran. [opensSomething] is true when another app is now on screen.
+ * [readable] marks a message that is meant to be read in full, so it stays up as long as an answer does.
+ */
+class ActionResult(val ok: Boolean, val message: String, val opensSomething: Boolean, val readable: Boolean = false)
 
 /**
  * Carries out Claude's plain tool calls on the TV: opening apps, YouTube, media keys, volume.

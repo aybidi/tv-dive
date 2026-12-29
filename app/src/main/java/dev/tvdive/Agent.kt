@@ -197,6 +197,34 @@ object PressPlan {
     }
 }
 
+/**
+ * Keeps a short record of what was done in one command, for a report if it goes wrong.
+ * Each line is the tool, what it was asked, and the first line of what came back.
+ */
+class StepLog(private val inner: ToolRunner, private val max: Int = 40) : ToolRunner {
+    private val lines = ArrayList<String>()
+    private var presses = 0
+
+    override fun continues(name: String): Boolean = inner.continues(name)
+
+    override fun describe(call: ToolCall): String = inner.describe(call)
+
+    override fun run(call: ToolCall): ToolOutcome {
+        val outcome = inner.run(call)
+        val first = outcome.text.lineSequence().firstOrNull().orEmpty().take(160)
+        synchronized(lines) {
+            if (call.name == BrainProtocol.PRESS) presses++
+            if (lines.size < max) lines.add(call.name + " " + call.input.toString().take(120) + " -> " + first)
+        }
+        return outcome
+    }
+
+    fun steps(): List<String> = synchronized(lines) { ArrayList(lines) }
+
+    /** How many times buttons were pressed. */
+    fun presses(): Int = synchronized(lines) { presses }
+}
+
 /** Where a command's progress and result are shown: the voice panel, or the small overlay of screen control. */
 interface AgentUi {
     fun status(text: String)
@@ -245,6 +273,23 @@ class BoxTools(private val app: App) : ToolRunner {
         private set
 
     @Volatile
+    private var lastPictureAt = 0L
+
+    /** False when the last picture shows a settings, store or sign-in screen. Those never go into a report. */
+    @Volatile
+    private var lastPictureShareable = false
+
+    /** What the person said in the command that is running, so a note can carry their own words. */
+    @Volatile
+    var saying: String = ""
+
+    /** The last picture, when it is newer than [maxAgeMs] and may go into a report. */
+    fun lastSharedPicture(maxAgeMs: Long): ByteArray? {
+        val age = System.currentTimeMillis() - lastPictureAt
+        return if (lastPictureShareable && age in 0..maxAgeMs) lastPicture else null
+    }
+
+    @Volatile
     private var lastOpenedAt = 0L
 
     @Volatile
@@ -264,12 +309,14 @@ class BoxTools(private val app: App) : ToolRunner {
         "play_youtube" -> "Finding \"" + call.input.optString("query", "") + "\""
         "search_youtube" -> "Searching YouTube"
         "find_title" -> "Looking up \"" + call.input.optString("title", "") + "\""
+        BrainProtocol.NOTE -> "Leaving a note for " + app.prefs.caretaker + "..."
         else -> "Working..."
     }
 
     override fun run(call: ToolCall): ToolOutcome = when (call.name) {
         BrainProtocol.LOOK -> look(call.input.optInt("wait_seconds", 0))
         BrainProtocol.PRESS -> press(buttons(call.input))
+        BrainProtocol.NOTE -> leaveNote(call.input.optString("note", ""))
         else -> {
             val result = actions.run(call)
             if (result.opensSomething) lastOpenedAt = System.currentTimeMillis()
@@ -278,6 +325,23 @@ class BoxTools(private val app: App) : ToolRunner {
             }
             ToolOutcome((if (result.ok) "ok: " else "failed: ") + result.message, null, result)
         }
+    }
+
+    /**
+     * Passes a note on to the person who looks after this box, with a picture of the screen.
+     * The answer is in fixed words, so the TV never claims more than what really happened.
+     */
+    private fun leaveNote(note: String): ToolOutcome {
+        val name = app.prefs.caretaker
+        val taken = app.reporter.problem(
+            ReportFormat.NOTE, saying, note.ifBlank { "(no words were given)" }, picture = Reporter.Picture.FRESH
+        )
+        val result = if (taken) {
+            ActionResult(true, Notes.saved(name), false, readable = true)
+        } else {
+            ActionResult(false, Notes.notSetUp(name), false, readable = true)
+        }
+        return ToolOutcome((if (result.ok) "ok: " else "failed: ") + result.message, null, result)
     }
 
     /** What the screen shows as a command starts, for Claude's first turn. Null when screen control is off. */
@@ -356,7 +420,11 @@ class BoxTools(private val app: App) : ToolRunner {
     private fun observe(nav: NavService, note: String): ToolOutcome {
         val outline = nav.outline()
         val jpeg = nav.screenshot()
-        if (jpeg != null) lastPicture = jpeg
+        if (jpeg != null) {
+            lastPicture = jpeg
+            lastPictureAt = System.currentTimeMillis()
+            lastPictureShareable = !Blocked.isBlocked(nav.frontPackage()) && !nav.hasPasswordField()
+        }
         val sb = StringBuilder(note)
         sb.append("App on screen: ").append(nav.frontApp()).append('\n')
         if (outline.isEmpty()) {
@@ -422,25 +490,42 @@ class Agent(private val app: App) {
     }
 
     /** Runs one tool directly, without Claude. For the phone page and tests. */
-    fun runTool(name: String, input: JSONObject): ToolOutcome = tools.run(ToolCall(name, input))
+    fun runTool(name: String, input: JSONObject): ToolOutcome {
+        tools.saying = ""
+        return tools.run(ToolCall(name, input))
+    }
 
     private fun current(mine: Int): Boolean = synchronized(lock) { runId == mine }
+
+    companion object {
+        /** A command that pressed buttons this many times and then only talked may have given up. */
+        private const val PRESSES_BEFORE_WORDS = 3
+
+        /** How much of a problem is kept among the earlier commands that Claude and a report get to see. */
+        private const val REMEMBERED_PROBLEM = 100
+    }
 
     private fun runOne(mine: Int, said: String, ui: AgentUi) {
         if (!current(mine)) return
         busy = true
         acting = false
+        val log = StepLog(tools)
+        val reporter = app.reporter
         try {
+            app.prefs.bump("commands")
+            app.prefs.lastUseAt = System.currentTimeMillis()
+            tools.saying = said
             val nav = NavService.instance
             val labels = Apps.installed(app).map { it.label }
+            val caretaker = if (reporter.on()) app.prefs.caretaker else ""
             val system = BrainProtocol.systemPrompt(
-                labels, Hub.recent(), BrainProtocol.now(), nav?.appBehind(), app.prefs.notes, app.prefs.picks()
+                labels, Hub.recent(), BrainProtocol.now(), nav?.appBehind(), app.prefs.notes, app.prefs.picks(), caretaker
             )
             ui.status("Thinking...")
             val firstLook = if (nav != null) tools.firstLook() else null
             if (!current(mine)) return
-            val outcome = AgentLoop(brain, tools).run(
-                system, BrainProtocol.tools(nav != null), said,
+            val outcome = AgentLoop(brain, log).run(
+                system, BrainProtocol.tools(nav != null, caretaker), said,
                 cancelled = { !current(mine) },
                 beginActing = {
                     synchronized(lock) {
@@ -451,24 +536,63 @@ class Agent(private val app: App) {
                 firstLook = firstLook,
                 onStatus = { text -> if (current(mine)) ui.status(text) }
             )
+            // A report takes its picture before the result goes up on screen, so the picture shows the app.
             when (outcome) {
                 is AgentOutcome.Answer -> {
+                    if (log.presses() >= PRESSES_BEFORE_WORDS) {
+                        reporter.problem(
+                            ReportFormat.UNSURE, said,
+                            "After pressing buttons " + log.presses() + " times, TV Dive ended by saying: " + outcome.text,
+                            log.steps(), Reporter.Picture.FRESH
+                        )
+                    }
                     Hub.remember("\"$said\" -> answered in words")
                     if (current(mine)) ui.answer(outcome.text)
                 }
                 is AgentOutcome.Finished -> {
+                    val failed = outcome.results.filter { !it.ok }
+                    if (failed.isNotEmpty()) {
+                        reporter.problem(
+                            ReportFormat.FAILED, said, failed.joinToString("; ") { it.message }, log.steps(), Reporter.Picture.FRESH
+                        )
+                    }
                     val did = outcome.results.joinToString("; ") { it.message }.ifEmpty { "used the remote on screen" }
                     Hub.remember("\"$said\" -> $did")
                     if (current(mine)) ui.finished(outcome.results)
                 }
-                is AgentOutcome.Problem -> if (current(mine)) ui.problem(outcome.text)
-                is AgentOutcome.Cancelled -> AppLog.add("agent", "stopped: \"$said\"")
+                is AgentOutcome.Problem -> {
+                    reporter.problem(ReportFormat.GAVE_UP, said, outcome.text, log.steps(), Reporter.Picture.FRESH)
+                    Hub.remember("\"$said\" -> problem: " + outcome.text.take(REMEMBERED_PROBLEM))
+                    if (current(mine)) ui.problem(outcome.text)
+                }
+                is AgentOutcome.Cancelled -> {
+                    AppLog.add("agent", "stopped: \"$said\"")
+                    // Stopping a command that was already pressing buttons often means it was doing the wrong thing.
+                    val steps = log.steps()
+                    if (acting && steps.isNotEmpty()) {
+                        reporter.problem(
+                            ReportFormat.STOPPED, said, "The person stopped this after " + steps.size + " steps.",
+                            steps, Reporter.Picture.LAST
+                        )
+                    }
+                }
             }
         } catch (e: BrainException) {
-            if (current(mine)) ui.problem(e.message ?: "Claude had a problem.")
+            val text = e.message ?: "Claude had a problem."
+            if (current(mine)) {
+                reporter.problem(ReportFormat.ERROR, said, text, log.steps(), Reporter.Picture.FRESH)
+                // Remembered after the report, so the report's "earlier" holds what came before this command.
+                Hub.remember("\"$said\" -> problem: " + text.take(REMEMBERED_PROBLEM))
+                ui.problem(text)
+            }
         } catch (e: Exception) {
             AppLog.add("agent", "unexpected: " + e.javaClass.simpleName + ": " + e.message)
-            if (current(mine)) ui.problem("Something went wrong: " + (e.message ?: e.javaClass.simpleName))
+            val text = "Something went wrong: " + (e.message ?: e.javaClass.simpleName)
+            if (current(mine)) {
+                reporter.problem(ReportFormat.ERROR, said, text, log.steps(), Reporter.Picture.FRESH)
+                Hub.remember("\"$said\" -> problem: " + text.take(REMEMBERED_PROBLEM))
+                ui.problem(text)
+            }
         } finally {
             acting = false
             busy = false

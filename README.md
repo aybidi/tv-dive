@@ -37,7 +37,13 @@ You speak to the box itself (it has microphones built in), not into the remote.
    - If it does not ask: go to Settings > System > About and press "Android TV OS build" seven times. Then go to Settings > Apps > Security & restrictions > Unknown sources and allow Downloader.
 4. Choose **Open**.
 
-To update later, open the phone page (see below) and tap **Update the TV app**. The first time, the TV asks you to allow TV Dive to install apps. Or download the same address again with Downloader. Either way your keys stay saved.
+### Updates
+
+TV Dive installs new versions by itself, at night (between 2 and 5 on the box's own clock) and only when nobody has used it for half an hour. Your keys and settings stay as they are. A box that sleeps through the night gets its update at the next quiet moment a day later.
+
+Android allows this only after it has been told once that TV Dive may install apps. To do that: open TV Dive on the TV, open the phone page (see below), tap **Update the TV app now**, and say yes on the TV. The phone page shows whether this has been done. You can turn automatic updates off there too.
+
+A build only becomes the release that boxes install after it has passed the test on an Android TV emulator. What a box installs is whatever is the newest release of this repo, so look after the GitHub account that owns it.
 
 ## Set up
 
@@ -94,6 +100,34 @@ Some apps, YouTube among them, do not share their labels with other apps. There 
 
 While screen control is on, each command sends a picture of the TV screen to Anthropic along with your words. With it off, no picture is ever taken.
 
+## Reports
+
+TV Dive can tell you when something goes wrong, so you hear about it without anyone having to describe it. It is off until you set it up on the phone page.
+
+It needs a **private** GitHub repo and a token that can write to that repo only:
+
+1. Create a private repo, for example `yourname/family-app-reports`, with a README in it.
+2. Create a fine-grained personal access token: repository access **Only select repositories** with that one repo, and the repository permission **Contents: Read and write**.
+3. On the phone page, under **Reports**, fill in the repo and the token and tap **Save and send a test report**.
+
+From then on the box writes to that repo:
+
+- **A report when something goes wrong**: a command that ended in an error, an action that failed, a job that took too many steps, a command that someone stopped while it was pressing buttons, a crash, or an update that could not go in. A report holds what was said, the error, what TV Dive did, the commands just before, and a picture of the TV screen. Pictures and on-screen words are left out when Settings, the Play Store or a sign-in screen is in front. The saved keys are removed from every report before it is written.
+- **A note when someone asks for one**: "Abdullah ko batao, yeh theek kaam nahi kar raha" leaves a note with a picture of the screen. The name is the one you give on the phone page.
+- **A check-in once a day**: the version, whether both keys still work, whether screen control is on, whether updates can install, and how many commands and problems there were. It holds no words and no pictures.
+
+Reports are written on the box first, so one made while the internet is down arrives later. The same problem is sent at most once in ten minutes and there is a limit of thirty reports a day. Turning reports off on the phone page removes the token and anything still waiting.
+
+The files are plain JSON and JPEG:
+
+```
+tv-dive/checkins/2026-12-30.json
+tv-dive/reports/2026-12/30-211403-error-k4.json
+tv-dive/reports/2026-12/30-211403-error-k4.jpg
+```
+
+Everything sits under one folder per app, so other things you build for your household can report to the same repo in the same way.
+
 ## Remote keys
 
 | Key | What it does |
@@ -113,7 +147,8 @@ The address is shown on the setup screen. It lets you:
 - write a few lines about what your family likes to watch, one line per person if you like
 - type a command instead of saying it (handy for testing)
 - turn screen control on and off, stop a running command, and see the last picture TV Dive took of the screen
-- update the app on the TV to the newest build
+- set up reports, and see when the box last checked in and whether anything is waiting to be sent
+- update the app on the TV now, or turn automatic updates on and off
 - read the app's log when something goes wrong
 
 Anyone on your Wi-Fi who has the full address (it contains a random code) can open this page. The page is not encrypted, so only use it on your home network.
@@ -126,7 +161,9 @@ Anyone on your Wi-Fi who has the full address (it contains a random code) can op
 4. `Actions` runs what Claude picked. If Claude answers in words instead, the answer is shown on screen.
 5. With screen control on, Claude also gets `look` and `press`. `AgentLoop` keeps the exchange going: every look or press sends Claude a fresh picture and gives it another turn, up to 20 turns. The conversation is only ever added to, because Claude's thinking is tied to the exact conversation it was produced in and the API rejects a request whose earlier part has changed. `NavService` is the part that takes the pictures and presses the buttons.
 
-Your voice goes to Soniox and the text goes to Anthropic, together with your notes and the list of the last ten things searched for or played. With screen control on, so do pictures of the screen. The keys, the notes and that list are stored on the box only. Nothing else is collected.
+6. `Reporter` writes a report when something goes wrong and sends it to your private repo. `Upkeep` runs about once an hour: it sends reports that are still waiting, checks in once a day, and installs a new version when the time is right.
+
+Your voice goes to Soniox and the text goes to Anthropic, together with your notes and the list of the last ten things searched for or played. With screen control on, so do pictures of the screen. With reports on, reports and check-ins go to the GitHub repo you chose. The keys, the notes and that list are stored on the box only. Nothing else is collected.
 
 ## Not done yet
 
@@ -142,10 +179,14 @@ The app is tested on an Android TV emulator in CI, which cannot check these:
 - how well Urdu is heard from the couch while the TV is playing
 - whether volume commands reach the Samsung TV (this depends on HDMI-CEC)
 - how well Claude finds its way around real apps with screen control. The emulator test checks that looking and pressing work and that the limits hold, but it has no Claude key and no YouTube account.
+- that reports reach the real GitHub. The emulator test sends them to a stand-in that answers the way GitHub's documentation says GitHub does. The **Save and send a test report** button is the real check.
+- that the box is awake at night to update itself and check in. If it sleeps, both happen when it next wakes.
 
 ## Build
 
-Every push to `main` or a `claude/*` branch runs `.github/workflows/build.yml`. It runs the unit tests, builds the app and walks through it on an Android TV emulator (`ci/smoke.sh`). Pushes to `main` and `claude/first-build` are published as the latest release, which is what the box updates itself from. Other branches are published as pre-releases.
+Every push to `main` or a `claude/*` branch runs `.github/workflows/build.yml`. It runs the unit tests, builds the app and walks through it on an Android TV emulator (`ci/smoke.sh`). Every build is first published as a pre-release, which boxes never look at. A build from `main` or `claude/first-build` becomes the latest release, the one boxes install by themselves, only after the emulator test has passed.
+
+The emulator test also covers reports and updates: a small stand-in for GitHub (`ci/fake_github.py`) receives the reports, and the test build updates itself to that run's release build without anyone touching the TV.
 
 To build on a computer: install JDK 17 and the Android SDK, then run `./gradlew assembleDebug`.
 

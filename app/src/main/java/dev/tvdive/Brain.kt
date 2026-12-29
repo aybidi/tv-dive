@@ -50,6 +50,9 @@ object BrainProtocol {
     const val PRESS = "press"
     const val DONE = "done"
 
+    /** Leaves a note for the person who looks after this box. It only exists while reports are set up. */
+    const val NOTE = "leave_note"
+
     /**
      * [frontApp] is the app that is on screen, when screen control is on and knows it.
      * Passing null means screen control is off, and the screen tools are not mentioned at all.
@@ -60,7 +63,8 @@ object BrainProtocol {
         now: String,
         frontApp: String? = null,
         notes: String = "",
-        picks: List<String> = emptyList()
+        picks: List<String> = emptyList(),
+        caretaker: String = ""
     ): String {
         val sb = StringBuilder()
         sb.append(
@@ -85,6 +89,13 @@ object BrainProtocol {
             - Write search queries the way a person would type them into YouTube. Channel and show names usually work best in English or Roman Urdu.
             """.trimIndent()
         )
+        if (caretaker.isNotBlank()) {
+            val name = caretaker.trim()
+            sb.append("\n- They say that you, the TV helper, are not working properly or did the wrong thing, or they ask you to tell ")
+            sb.append(name).append(" about a problem with the TV (\"").append(name).append(" ko batao ...\", \"yeh theek kaam nahi kar raha\"): ")
+            sb.append("call ").append(NOTE).append(". ").append(name).append(" looks after this TV helper for the family and reads the note later. ")
+            sb.append("Do not call say as well: the TV itself shows that the note was taken.")
+        }
         if (frontApp == null) {
             sb.append("\n\nYou cannot see the screen or move around inside apps. If they ask for that (for example choosing a profile), say so.")
         } else {
@@ -137,8 +148,11 @@ object BrainProtocol {
         return sb.toString()
     }
 
-    /** The tools Claude may call. [screenControl] adds the ones that look at and operate the screen. */
-    fun tools(screenControl: Boolean = false): JSONArray {
+    /**
+     * The tools Claude may call. [screenControl] adds the ones that look at and operate the screen.
+     * A [caretaker] name adds the tool that leaves a note for that person.
+     */
+    fun tools(screenControl: Boolean = false, caretaker: String = ""): JSONArray {
         val tools = JSONArray()
         tools.put(
             tool(
@@ -245,6 +259,25 @@ object BrainProtocol {
             )
             tools.put(
                 tool(DONE, "Say that the request is finished and there is nothing the user needs to read.", JSONObject(), emptyList())
+            )
+        }
+        if (caretaker.isNotBlank()) {
+            val name = caretaker.trim()
+            tools.put(
+                tool(
+                    NOTE,
+                    "Leave a note for $name, who looks after this TV helper for the family. Use it when the person at the TV says " +
+                        "the helper is not working properly or did the wrong thing, or asks you to tell $name about a problem with " +
+                        "the TV. The note is saved together with a picture of the screen. $name reads it later, not right away.",
+                    JSONObject().put(
+                        "note",
+                        string(
+                            "What they want $name to know, in their own words and language. " +
+                                "If you can tell what went wrong, add one short line in English about it."
+                        )
+                    ),
+                    listOf("note")
+                )
             )
         }
         tools.put(

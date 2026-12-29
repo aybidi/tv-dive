@@ -588,6 +588,9 @@ class NavService : AccessibilityService() {
             val failed = results.filter { !it.ok }
             if (failed.isNotEmpty()) {
                 showPanel("Problem", failed.joinToString("\n") { it.message }, problem = true, hideAfterMs = 10000L)
+            } else if (results.any { it.readable }) {
+                // Something to read in full, such as "your note was taken". It stays up like an answer.
+                answer(results.joinToString("\n") { it.message })
             } else {
                 // What it chose to open or search for stays up a little longer than a plain "done".
                 val opened = results.any { it.opensSomething }

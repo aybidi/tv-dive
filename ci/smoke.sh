@@ -41,6 +41,31 @@ saw() {
   if [ "$magic" = "ffd8ff" ] && [ "$size" -gt 6000 ]; then echo "ok: picture $1 is a JPEG of $size bytes"; else bad "picture $1 looks wrong ($magic, $size bytes)"; fi
 }
 highlight() { echo "$1" | grep -m1 '^- HIGHLIGHT' | tr -d '\r'; }
+num() { status | sed -n "s/.*\"$1\":\([0-9]*\).*/\1/p"; }            # a number field of /status
+# The test door that only test builds have. usage: debug --data-urlencode "key=value" ...
+debug() { curl -s --max-time 180 "$@" "$BASE/debug?t=$TOKEN"; }
+reports_form() { curl -s -o /dev/null -w '%{http_code}' --max-time 120 "$@" "$BASE/reports?t=$TOKEN"; }
+# What the stand-in for GitHub has received.
+GH="$OUT/github"
+arrived() { find "$GH/repo" -type f 2>/dev/null | sort | sed "s|$GH/repo/||"; }
+count_kind() { ls "$GH"/repo/tv-dive/reports/*/*-"$1"-??.json 2>/dev/null | wc -l | tr -d ' '; }
+newest() { ls -t "$GH"/repo/tv-dive/reports/*/*-"$1"-??.json 2>/dev/null | head -1; }
+is_jpeg() { [ -f "$1" ] && [ "$(head -c 3 "$1" | od -An -tx1 | tr -d ' \n')" = "ffd8ff" ]; }
+# One value out of a JSON file, for example: jget file.json box.version. Empty when it is not there.
+jget() {
+  python3 - "$1" "$2" <<'PY' 2>/dev/null
+import json, sys
+value = json.load(open(sys.argv[1], encoding="utf-8"))
+for key in sys.argv[2].split("."):
+    value = value[key]
+print(value)
+PY
+}
+start_fake_github() {
+  python3 ci/fake_github.py 8099 "$GH" >> "$OUT/fake-github.log" 2>&1 &
+  FAKE=$!
+  sleep 1
+}
 
 note "Device"
 adb wait-for-device
@@ -342,6 +367,216 @@ expect "it is on" "true" "$(flag nav)"
 adb shell input keyevent KEYCODE_BACK
 sleep 2
 
+note "Reports: off until a repo and a token are given"
+start_fake_github
+st=$(status)
+expect "this is a test build" '"debug":true' "$st"
+expect "reports start off" '"reports":false' "$st"
+adb shell input keyevent KEYCODE_HOME
+sleep 3
+say "YouTube kholo"
+sleep 7
+expect "the command ended in a problem" "Problem" "$(field nav_panel)"
+expect "nothing is written down while reports are off" "0" "$(num reports_waiting)"
+if [ -z "$(arrived)" ]; then echo "ok: nothing was sent"; else bad "something was sent while reports were off"; fi
+expect "a note cannot be left while reports are off" "failed: " "$(act leave_note '{"note":"reports are off"}')"
+curl -s -o /dev/null --max-time 15 -X POST "$BASE/stop?t=$TOKEN"
+
+note "Reports: a wrong token is explained, and the report waits on the box"
+code=$(reports_form --data-urlencode "reports_repo=https://github.com/test/reports/" --data-urlencode "reports_token=wrong-token" \
+  --data-urlencode "caretaker=Abdullah" --data-urlencode "reports_api=http://10.0.2.2:8099")
+expect "saving answers" "303" "$code"
+message=$(page_message)
+echo "page says: $message"
+expect "the page says the token was refused" "did not accept the token" "$message"
+expect "reports count as on" "true" "$(flag reports)"
+expect "the test report waits on the box" "1" "$(num reports_waiting)"
+curl -s --max-time 15 "$BASE/?t=$TOKEN" > "$OUT/page-reports.html"
+expect "the pasted address was tidied" 'value="test/reports"' "$(cat "$OUT/page-reports.html")"
+expect "the page shows reports are on" 'Turn off reports' "$(cat "$OUT/page-reports.html")"
+if grep -q 'wrong-token' "$OUT/page-reports.html"; then bad "the token was printed on the page"; else echo "ok: the token never appears on the page"; fi
+if [ -z "$(arrived)" ]; then echo "ok: the stand-in for GitHub took nothing with the wrong token"; else bad "something got in with the wrong token"; fi
+expect "a repo that is not owner/name is refused" "303" "$(reports_form --data-urlencode "reports_repo=not a repo")"
+expect "and the page says so" "should look like" "$(page_message)"
+expect "the saved repo is still there" 'value="test/reports"' "$(curl -s --max-time 15 "$BASE/?t=$TOKEN")"
+
+note "Reports: with the right token, the test report and the first check-in arrive"
+code=$(reports_form --data-urlencode "reports_token=test-token")
+expect "saving answers" "303" "$code"
+message=$(page_message)
+echo "page says: $message"
+expect "the page says it was sent" "Sent" "$message"
+expect "nothing is waiting any more" "0" "$(num reports_waiting)"
+report=$(newest test)
+if [ -n "$report" ]; then
+  echo "ok: a test report arrived: ${report#$GH/repo/}"
+  cat "$report"; echo
+  expect "it says what it is" "test" "$(jget "$report" kind)"
+  expect "it names the version" "${VERSION_NAME:-0.}" "$(jget "$report" box.version)"
+  expect "it knows screen control is on" "True" "$(jget "$report" box.screen_control)"
+  picture=$(jget "$report" picture)
+  if [ -n "$picture" ] && is_jpeg "$(dirname "$report")/$picture"; then
+    echo "ok: its picture of the screen arrived too ($(stat -c %s "$(dirname "$report")/$picture") bytes)"
+    cp "$(dirname "$report")/$picture" "$OUT/40-report-test-picture.jpg"
+  else
+    bad "the test report has no picture"
+  fi
+else
+  bad "no test report arrived"
+fi
+# The first check-in tries both keys, so it takes a little longer.
+checkin=""
+for i in $(seq 1 40); do
+  checkin=$(ls "$GH"/repo/tv-dive/checkins/*.json 2>/dev/null | head -1)
+  [ -n "$checkin" ] && break
+  sleep 2
+done
+if [ -n "$checkin" ]; then
+  echo "ok: the first check-in arrived: ${checkin#$GH/repo/}"
+  cat "$checkin"; echo
+  expect "it is a check-in" "checkin" "$(jget "$checkin" kind)"
+  expect "it reports the made-up Claude key" "Claude problem" "$(jget "$checkin" claude)"
+  expect "it reports the made-up Soniox key" "Soniox problem" "$(jget "$checkin" soniox)"
+  expect "it says updates cannot install by themselves yet" "False" "$(jget "$checkin" can_install_updates)"
+  expect "it says automatic updates are wanted" "True" "$(jget "$checkin" auto_update)"
+  commands=$(jget "$checkin" since_last_checkin.commands)
+  if [ "${commands:-0}" -ge 1 ]; then echo "ok: it counted $commands commands"; else bad "the check-in counted no commands"; fi
+  problems=$(jget "$checkin" since_last_checkin.problems)
+  if [ "${problems:-0}" -ge 1 ]; then echo "ok: it counted $problems problems"; else bad "the check-in counted no problems"; fi
+else
+  bad "no check-in arrived"
+fi
+sleep 2
+expect "the box remembers the day it checked in" "20" "$(field checkin_day)"
+
+note "Reports: a command that goes wrong is reported, with what was said and a picture"
+adb shell input keyevent KEYCODE_HOME
+sleep 3
+before=$(count_kind error)
+say "Abdullah ki profile pe jao"
+sleep 8
+shot 41-problem-while-reports-are-on
+expect "the person at the TV still sees the problem" "Problem" "$(field nav_panel)"
+sleep 3
+after=$(count_kind error)
+if [ "$after" -gt "$before" ]; then
+  report=$(newest error)
+  echo "ok: an error report arrived: ${report#$GH/repo/}"
+  cat "$report"; echo
+  expect "it has what was said" "Abdullah ki profile pe jao" "$(jget "$report" said)"
+  expect "it has the error" "Claude did not accept the API key" "$(jget "$report" detail)"
+  expect "it names the app on screen" "(" "$(jget "$report" app_on_screen)"
+  expect "it has the command from before, and how that one ended" "YouTube kholo" "$(jget "$report" earlier)"
+  picture=$(jget "$report" picture)
+  if [ -n "$picture" ] && is_jpeg "$(dirname "$report")/$picture"; then
+    echo "ok: the picture of the screen arrived with it"
+    cp "$(dirname "$report")/$picture" "$OUT/41-report-error-picture.jpg"
+  else
+    bad "the error report has no picture"
+  fi
+else
+  bad "no error report arrived"
+fi
+
+note "Reports: the same problem is not sent again right away"
+before=$(count_kind error)
+say "Abdullah ki profile pe jao"
+sleep 9
+expect "the second one was shown on the TV too" "Problem" "$(field nav_panel)"
+expect "but not sent a second time" "$before" "$(count_kind error)"
+expect "and nothing is left waiting" "0" "$(num reports_waiting)"
+curl -s -o /dev/null --max-time 15 -X POST "$BASE/stop?t=$TOKEN"
+
+note "Reports: leaving a note for the person who looks after the TV"
+adb shell input keyevent KEYCODE_HOME
+sleep 2
+result=$(act leave_note '{"note":"yeh theek kaam nahi kar raha"}')
+echo "$result"
+expect "the note is taken" "ok: " "$result"
+expect "the answer names the person" "Abdullah" "$result"
+sleep 5
+report=$(newest note)
+if [ -n "$report" ]; then
+  echo "ok: the note arrived: ${report#$GH/repo/}"
+  expect "it carries the words" "yeh theek kaam nahi kar raha" "$(jget "$report" detail)"
+  if is_jpeg "$(dirname "$report")/$(jget "$report" picture)"; then echo "ok: with a picture of the screen"; else bad "the note has no picture"; fi
+else
+  bad "no note arrived"
+fi
+
+note "Reports: a picture of Settings is never sent"
+echo "open Settings -> $(act open_app '{"app":"Settings"}')"
+sleep 5
+front
+expect "a note can still be left from there" "ok: " "$(act leave_note '{"note":"written while Settings was open"}')"
+sleep 5
+report=$(newest note)
+expect "that note arrived" "while Settings was open" "$(jget "$report" detail)"
+if [ -n "$(jget "$report" picture)" ]; then bad "a picture of Settings was sent"; else echo "ok: no picture of Settings was sent"; fi
+if [ -n "$(jget "$report" screen_labels)" ]; then bad "the words on the Settings screen were sent"; else echo "ok: nor the words on that screen"; fi
+expect "the report says why there is no picture" "left out" "$(jget "$report" picture_note)"
+adb shell input keyevent KEYCODE_HOME
+sleep 3
+
+note "Reports: nothing is lost while GitHub cannot be reached"
+kill "$FAKE" 2>/dev/null
+wait "$FAKE" 2>/dev/null
+expect "a note is still taken" "ok: " "$(act leave_note '{"note":"written while GitHub was away"}')"
+sleep 6
+expect "it waits on the box" "1" "$(num reports_waiting)"
+expect "the phone page says why" "could not be reached" "$(curl -s --max-time 15 "$BASE/?t=$TOKEN")"
+start_fake_github
+echo "upkeep -> $(debug --data-urlencode "upkeep=1" --data-urlencode "hour=14")"
+expect "it was sent once GitHub was back" "0" "$(num reports_waiting)"
+expect "and it arrived" "while GitHub was away" "$(jget "$(newest note)" detail)"
+
+note "Reports: a crash is written down and sent after the restart"
+debug --data-urlencode "crash=1" > /dev/null
+sleep 5
+adb logcat -d > "$OUT/logcat-crash-made-on-purpose.txt" 2>/dev/null
+if grep -q 'A crash made on purpose' "$OUT/logcat-crash-made-on-purpose.txt"; then echo "ok: the test crash happened"; else bad "the test crash did not happen"; fi
+# From here on the system log starts fresh, so the crash check at the end only sees crashes nobody asked for.
+adb logcat -c
+shot 42-after-the-test-crash
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+open_app 5
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+adb shell input keyevent KEYCODE_HOME
+sleep 2
+expect "the app runs again" '"version"' "$(status)"
+echo "upkeep -> $(debug --data-urlencode "upkeep=1" --data-urlencode "hour=14")"
+report=$(newest crash)
+if [ -n "$report" ]; then
+  echo "ok: the crash report arrived: ${report#$GH/repo/}"
+  expect "it says what crashed" "made on purpose" "$(jget "$report" detail)"
+else
+  bad "no crash report arrived"
+fi
+expect "screen control is on again after the crash" "true" "$(flag nav)"
+
+note "Reports: nothing secret was sent"
+if grep -r -l -e 'made-up' -e 'test-token' -e 'wrong-token' -e "$TOKEN" "$GH/repo" 2>/dev/null; then
+  bad "a key, a token or the setup code is in what was sent"
+else
+  echo "ok: no key, no token and no setup code in anything that was sent"
+fi
+echo "everything that arrived:"
+arrived
+echo "requests the stand-in for GitHub saw:"
+cat "$GH/requests.log"
+
+note "Upkeep: Android's own scheduler has the hourly job"
+jobs=$(adb shell dumpsys jobscheduler 2>/dev/null | grep -m2 'dev.tvdive/.UpkeepJob' | tr -d '\r')
+echo "$jobs"
+expect "the job is known to Android" "UpkeepJob" "$jobs"
+adb shell cmd jobscheduler run -f "$PKG" 7301 2>&1 | tr -d '\r'
+sleep 10
+ran=$(curl -s --max-time 10 "$BASE/log?t=$TOKEN" | grep -F '[upkeep] scheduler:' | tail -1)
+echo "$ran"
+expect "Android's scheduler ran the upkeep" "scheduler:" "$ran"
+
 if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
   note "With the real Claude key: typed commands"
   open_app 3
@@ -369,14 +604,23 @@ open_app 2
 curl -s --max-time 10 "$BASE/log?t=$TOKEN" > "$OUT/app-log.txt"
 cat "$OUT/app-log.txt"
 
-if [ "${NEWEST:-true}" = "true" ]; then
-note "Update itself from the newest release"
-# The build job has already published this run's release build, signed with the same key as this debug build.
+note "Update: the first time, Android asks on the TV"
+# The build job has published this run's release build under its own version, signed with the same key as
+# this test build. The test door tells the app that this is a new version, so it updates to it.
+APK_URL="https://github.com/${GITHUB_REPOSITORY:-aybidi/tv-dive}/releases/download/v${VERSION_NAME:-0}/tv-dive.apk"
+echo "release build: $APK_URL"
 updated() { adb shell dumpsys package "$PKG" | grep -m1 lastUpdateTime | tr -d '\r '; }
 before=$(updated)
-curl -s --max-time 15 "$BASE/?t=$TOKEN" | grep -o 'The TV has version[^<]*' || bad "the phone page does not show the version"
-
-# First try, the way it goes on a new box: Android has not yet been told that TV Dive may install apps.
+debug --data-urlencode "latest=9.9.9" --data-urlencode "apk=$APK_URL" --data-urlencode "quiet=1" > /dev/null
+curl -s --max-time 15 "$BASE/?t=$TOKEN" > "$OUT/page-update.html"
+expect "the page shows the new version" "Version 9.9.9 is ready" "$(cat "$OUT/page-update.html")"
+expect "the page says automatic updates are on" 'Automatic updates: <b class="ok">On</b>' "$(cat "$OUT/page-update.html")"
+expect "the page says what is still needed" "has not been told yet" "$(cat "$OUT/page-update.html")"
+expect "Android has not been told yet" "false" "$(flag can_install)"
+adb shell input keyevent KEYCODE_HOME
+sleep 2
+expect "without TV Dive on the TV, the button asks for it first" "303" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST "$BASE/update?t=$TOKEN")"
+expect "and says so" "Open TV Dive on the TV first" "$(page_message)"
 open_app 3
 curl -s -o /dev/null --max-time 20 -X POST "$BASE/update?t=$TOKEN"
 sleep 9
@@ -386,34 +630,93 @@ adb logcat -d | grep 'TvDive' | grep -F '[update]' | tail -4
 adb shell input keyevent KEYCODE_BACK
 sleep 2
 adb shell input keyevent KEYCODE_HOME
-sleep 2
-if [ "$(updated)" != "$before" ]; then echo "note: the first try already installed the update"; before=$(updated); fi
+sleep 3
+expect "saying no on the TV leaves the old version in place" "$before" "$(updated)"
 
-# Second try, after the user has allowed it.
+note "Update: by itself, only at night, and only once Android allows it"
+debug --data-urlencode "quiet=1" > /dev/null
+out=$(debug --data-urlencode "upkeep=1" --data-urlencode "hour=14")
+echo "at two in the afternoon -> $out"
+expect "by day it waits for the night" "waiting for the night" "$out"
+expect "nothing was installed" "$before" "$(updated)"
+reports_before=$(count_kind update)
+out=$(debug --data-urlencode "upkeep=1" --data-urlencode "hour=3")
+echo "at three at night, before Android allows it -> $out"
+expect "at night it says what is missing" "has not been told yet" "$out"
+expect "nothing was installed" "$before" "$(updated)"
+sleep 5
+if [ "$(count_kind update)" -gt "$reports_before" ]; then
+  echo "ok: a report about the update that could not go in arrived"
+  expect "it says what to do" "say yes on the TV" "$(jget "$(newest update)" detail)"
+else
+  bad "no report about the update arrived"
+fi
+expect "no question was put on the TV in the night" "false" "$(flag screen_open)"
+out=$(debug --data-urlencode "upkeep=1" --data-urlencode "hour=3")
+echo "the same night again -> $out"
+expect "it does not try the same version over and over" "tried a short while ago" "$out"
+
+# What the person does once, with the remote: tell Android that TV Dive may install apps.
 adb shell appops set "$PKG" REQUEST_INSTALL_PACKAGES allow
-open_app 3
-expect "the update request is accepted" "303" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 -X POST "$BASE/update?t=$TOKEN")"
+expect "Android has been told now" "true" "$(flag can_install)"
+# Turned off for the rest of the run: after the update the app is the released build, which only knows the real GitHub.
+expect "turning reports off answers" "303" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST "$BASE/reports_off?t=$TOKEN")"
+expect "reports are off" "false" "$(flag reports)"
+expect "turning automatic updates off answers" "303" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --data "on=0" "$BASE/auto?t=$TOKEN")"
+# "was" stands in for the older version a real box would be coming from.
+debug --data-urlencode "retry=1" --data-urlencode "quiet=1" --data-urlencode "was=0.0.1" > /dev/null
+out=$(debug --data-urlencode "upkeep=1" --data-urlencode "hour=3")
+echo "at night with automatic updates turned off -> $out"
+expect "turned off means off" "Automatic updates are off" "$out"
+expect "nothing was installed" "$before" "$(updated)"
+curl -s -o /dev/null --max-time 15 --data "on=1" "$BASE/auto?t=$TOKEN"
+expect "automatic updates are on again" "true" "$(flag auto_update)"
+
+adb shell input keyevent KEYCODE_HOME
+sleep 2
+shot 14-before-the-night-update
+# The app is replaced while it answers this, so the answer may be cut off.
+out=$(debug --data-urlencode "upkeep=1" --data-urlencode "hour=3" || true)
+echo "at three at night -> $out"
 changed=no
-for i in $(seq 1 15); do
+for i in $(seq 1 30); do
   sleep 3
   if [ "$(updated)" != "$before" ]; then changed=yes; break; fi
 done
-shot 14-after-update
 adb logcat -d | grep 'TvDive' | grep -F '[update]' | tail -8
 if [ "$changed" = "yes" ]; then
-  echo "ok: Android installed the update ($before -> $(updated))"
+  echo "ok: the new version went in by itself ($before -> $(updated))"
 else
   bad "the update was not installed"
 fi
-open_app 4
-after_update=$(status)
+shot 15-after-the-night-update
+front
+# Nobody opens TV Dive here. It has to come back by itself.
+after_update=""
+for i in $(seq 1 20); do
+  after_update=$(status)
+  [ -n "$after_update" ] && break
+  sleep 2
+done
 echo "status after the update: $after_update"
-expect "the app runs after the update" '"screen_open":true' "$after_update"
+expect "TV Dive came back by itself after the update" '"version"' "$after_update"
+expect "it is the released build now" '"debug":false' "$after_update"
+expect "nothing was put on the TV for it" '"screen_open":false' "$after_update"
 expect "the keys survived the update" '"claude_key":true' "$after_update"
 expect "screen control survived the update" '"nav":true' "$after_update"
-else
-note "This is a trial build, so the newest release is older than it. Skipping the update check."
-fi
+expect "it remembers the version it came from" '"previous_version":"0.0.1"' "$after_update"
+expect "it says that it was updated" "Updated from version" "$after_update"
+expect "the released build has no test door" "404" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST "$BASE/debug?t=$TOKEN")"
+jobs=$(adb shell dumpsys jobscheduler 2>/dev/null | grep -m2 'dev.tvdive/.UpkeepJob' | tr -d '\r')
+expect "the hourly job is in place again" "UpkeepJob" "$jobs"
+open_app 4
+expect "the button on the remote still opens it" '"screen_open":true' "$(status)"
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+curl -s --max-time 10 "$BASE/log?t=$TOKEN" > "$OUT/app-log-after-update.txt"
+echo "the app's own log since the update:"
+cat "$OUT/app-log-after-update.txt"
+kill "$FAKE" 2>/dev/null
 adb shell am force-stop "$PKG"
 
 note "Crash check"

@@ -81,6 +81,126 @@ class Prefs(ctx: Context) {
             sp.edit().putBoolean("nav_stuck", v).apply()
         }
 
+    // ---- Reports: telling the person who looks after this box when something goes wrong ----
+
+    /** The private GitHub repo that reports go to, as "owner/name". Empty means reports are off. */
+    var reportsRepo: String
+        get() = sp.getString("reports_repo", "") ?: ""
+        set(v) {
+            sp.edit().putString("reports_repo", v.trim()).apply()
+        }
+
+    /** A GitHub token that may write to that one repo. Like the other keys, it stays on the box. */
+    var reportsToken: String
+        get() = sp.getString("reports_token", "") ?: ""
+        set(v) {
+            sp.edit().putString("reports_token", v.trim()).apply()
+        }
+
+    /** Who gets told. The person at the TV may ask for a note to be left for them by this name. */
+    var caretaker: String
+        get() = (sp.getString("caretaker", "") ?: "").ifEmpty { DEFAULT_CARETAKER }
+        set(v) {
+            sp.edit().putString("caretaker", v.replace('\n', ' ').trim().take(MAX_NAME)).apply()
+        }
+
+    /** The local day of the last check-in that reached GitHub, like 2026-12-30. */
+    var lastCheckinDay: String
+        get() = sp.getString("checkin_day", "") ?: ""
+        set(v) {
+            sp.edit().putString("checkin_day", v).apply()
+        }
+
+    /** When someone last used TV Dive: pressed the button or sent a command. Updates wait for a quiet moment. */
+    var lastUseAt: Long
+        get() = sp.getLong("last_use_at", 0L)
+        set(v) {
+            sp.edit().putLong("last_use_at", v).apply()
+        }
+
+    /** Adds one to a count that goes into the next check-in: commands, problems, stopped, notes, dropped. */
+    @Synchronized
+    fun bump(counter: String) {
+        sp.edit().putInt("n_$counter", sp.getInt("n_$counter", 0) + 1).apply()
+    }
+
+    fun counted(counter: String): Int = sp.getInt("n_$counter", 0)
+
+    @Synchronized
+    fun resetCounts() {
+        val edit = sp.edit()
+        for (counter in COUNTERS) edit.remove("n_$counter")
+        edit.apply()
+    }
+
+    // ---- Updates ----
+
+    /** True when new versions should install themselves at night. */
+    var autoUpdate: Boolean
+        get() = sp.getBoolean("auto_update", true)
+        set(v) {
+            sp.edit().putBoolean("auto_update", v).apply()
+        }
+
+    /** The newest released version this box has seen, and when it first saw it. */
+    var latestSeen: String
+        get() = sp.getString("latest_seen", "") ?: ""
+        set(v) {
+            sp.edit().putString("latest_seen", v).apply()
+        }
+
+    var latestSeenAt: Long
+        get() = sp.getLong("latest_seen_at", 0L)
+        set(v) {
+            sp.edit().putLong("latest_seen_at", v).apply()
+        }
+
+    /** The version an automatic update was last tried for, and when, so a failing one is not tried all night. */
+    var updateTried: String
+        get() = sp.getString("update_tried", "") ?: ""
+        set(v) {
+            sp.edit().putString("update_tried", v).apply()
+        }
+
+    var updateTriedAt: Long
+        get() = sp.getLong("update_tried_at", 0L)
+        set(v) {
+            sp.edit().putLong("update_tried_at", v).apply()
+        }
+
+    /** The last thing that happened with updates, in plain words, for the phone page and the check-in. */
+    var updateNote: String
+        get() = sp.getString("update_note", "") ?: ""
+        set(v) {
+            sp.edit().putString("update_note", v.take(300)).apply()
+        }
+
+    /** The version that ran last time the app started, to notice that an update went in. */
+    var lastVersion: String
+        get() = sp.getString("last_version", "") ?: ""
+        set(v) {
+            sp.edit().putString("last_version", v).apply()
+        }
+
+    var previousVersion: String
+        get() = sp.getString("previous_version", "") ?: ""
+        set(v) {
+            sp.edit().putString("previous_version", v).apply()
+        }
+
+    var updatedAt: Long
+        get() = sp.getLong("updated_at", 0L)
+        set(v) {
+            sp.edit().putLong("updated_at", v).apply()
+        }
+
+    /** Test builds only: another address to send reports to instead of GitHub's. */
+    var reportsApi: String
+        get() = sp.getString("reports_api", "") ?: ""
+        set(v) {
+            sp.edit().putString("reports_api", v.trim()).apply()
+        }
+
     /** Random secret in the setup link, so only someone who can see the TV screen can open the phone page. */
     val token: String
         @Synchronized get() {
@@ -105,6 +225,9 @@ class Prefs(ctx: Context) {
         const val DEFAULT_SONIOX_MODEL = "stt-rt-v6"
         const val DEFAULT_LANGUAGES = "ur,en"
         const val MAX_NOTES = 800
+        const val DEFAULT_CARETAKER = "Abdullah"
+        const val MAX_NAME = 30
+        val COUNTERS = listOf("commands", "problems", "stopped", "notes", "dropped")
     }
 }
 

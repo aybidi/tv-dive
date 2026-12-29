@@ -45,6 +45,16 @@ object Updater {
     private const val LATEST_URL = "https://api.github.com/repos/$REPO/releases/latest"
     private const val CACHE_MS = 10 * 60 * 1000L
 
+    /** Every message about an update that did not work starts with this. */
+    const val FAILED = "The update did not work"
+
+    /** Test builds only: pretend this is the newest version, and fetch it from this address. */
+    @Volatile
+    var testLatest: String? = null
+
+    @Volatile
+    var testApkUrl: String? = null
+
     @Volatile
     private var busy = false
     private var cachedVersion: String? = null
@@ -53,6 +63,7 @@ object Updater {
     /** The newest released version, like "0.1.12", or null when it cannot be looked up right now. */
     @Synchronized
     fun latestVersion(http: OkHttpClient): String? {
+        if (BuildConfig.DEBUG) testLatest?.let { return it }
         val now = System.currentTimeMillis()
         if (cachedVersion != null && now - cachedAt < CACHE_MS) return cachedVersion
         return try {
@@ -75,20 +86,31 @@ object Updater {
         }
     }
 
+    /**
+     * True once the user has told Android that TV Dive may install apps. From then on Android lets
+     * TV Dive replace itself with a new version without asking on screen.
+     */
+    fun mayInstall(ctx: Context): Boolean = try {
+        ctx.packageManager.canRequestPackageInstalls()
+    } catch (e: Exception) {
+        false
+    }
+
     /** Downloads the newest build and hands it to Android to install. Blocking. Returns a short message. */
     fun downloadAndInstall(ctx: Context, http: OkHttpClient): String {
         if (busy) return "An update is already under way."
         busy = true
         try {
+            val address = (if (BuildConfig.DEBUG) testApkUrl else null) ?: APK_URL
             val file = File(ctx.cacheDir, "update.apk")
-            val request = Request.Builder().url(APK_URL).header("User-Agent", "tv-dive").build()
+            val request = Request.Builder().url(address).header("User-Agent", "tv-dive").build()
             http.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("the download answered HTTP " + response.code)
                 val body = response.body ?: throw IOException("the download was empty")
                 file.outputStream().use { out -> body.byteStream().copyTo(out) }
             }
             if (file.length() < 100_000) throw IOException("the download is too small to be the app")
-            AppLog.add("update", "downloaded " + file.length() + " bytes from " + APK_URL)
+            AppLog.add("update", "downloaded " + file.length() + " bytes from " + address)
 
             val installer = ctx.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -112,7 +134,7 @@ object Updater {
             return "The update is downloaded. If the TV asks, confirm it there. TV Dive closes while it updates."
         } catch (e: Exception) {
             AppLog.add("update", "failed: " + e.javaClass.simpleName + ": " + e.message)
-            return "The update did not work: " + (e.message ?: e.javaClass.simpleName)
+            return FAILED + ": " + (e.message ?: e.javaClass.simpleName)
         } finally {
             busy = false
         }
@@ -136,13 +158,30 @@ class UpdateReceiver : BroadcastReceiver() {
                 val listener = Hub.listener
                 if (confirm == null || listener == null) {
                     AppLog.add("update", "Android wants the update confirmed, but TV Dive is not on screen")
+                    tell(
+                        context,
+                        "Android wants a yes on the TV before it installs the update. Open TV Dive on the TV, " +
+                            "tap Update on the phone page once, and say yes on the TV."
+                    )
                 } else {
                     AppLog.add("update", "asking on the TV to confirm the update")
                     listener.onConfirmUpdate(confirm)
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> AppLog.add("update", "installed")
-            else -> AppLog.add("update", "Android refused the update (status $status): $message")
+            // Someone said no on the TV. That is their answer, not a fault.
+            PackageInstaller.STATUS_FAILURE_ABORTED -> AppLog.add("update", "the update was turned down on the TV")
+            else -> {
+                AppLog.add("update", "Android refused the update (status $status): $message")
+                tell(context, Updater.FAILED + ": Android refused it (status $status). $message")
+            }
         }
+    }
+
+    /** Keeps the note for the phone page and passes it on as a report. */
+    private fun tell(context: Context, note: String) {
+        val app = context.applicationContext as? App ?: return
+        app.prefs.updateNote = note
+        app.reporter.problem(ReportFormat.UPDATE, "", note)
     }
 }

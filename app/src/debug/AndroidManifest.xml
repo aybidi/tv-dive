@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Test builds only. The emulator test stands in for GitHub with a small server on the build machine,
+  which an emulator reaches at 10.0.2.2 over plain http. The released app has none of this and only
+  ever talks https.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:networkSecurityConfig="@xml/debug_network" />
+</manifest>

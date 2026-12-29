@@ -6,6 +6,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
+import java.util.TimeZone
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
@@ -181,6 +182,25 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
                 val picture = app.agent.tools.lastPicture
                 if (picture == null) text(404, "TV Dive has not taken a picture yet.") else HttpResponse(200, "image/jpeg", picture)
             }
+            "POST /reports" -> {
+                reports(request.form())
+                redirect(home)
+            }
+            "POST /reports_off" -> {
+                prefs.reportsToken = ""
+                app.reporter.forget()
+                AppLog.add("setup", "reports were turned off on the phone")
+                flash = "Reports are off. The token and anything that was still waiting have been removed from the box."
+                redirect(home)
+            }
+            "POST /auto" -> {
+                prefs.autoUpdate = request.form()["on"] == "1"
+                AppLog.add("setup", "automatic updates turned " + (if (prefs.autoUpdate) "on" else "off") + " on the phone")
+                flash = if (prefs.autoUpdate) "Automatic updates are on." else "Automatic updates are off."
+                redirect(home)
+            }
+            // Only in test builds, for the emulator test. A released build answers "Not found".
+            "POST /debug" -> if (BuildConfig.DEBUG) text(200, debug(request.form())) else text(404, "Not found")
             else -> text(404, "Not found")
         }
     }
@@ -262,11 +282,16 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
     }
 
     private fun update() {
-        if (Hub.listener == null) {
+        // The first time, Android asks on the TV whether TV Dive may install apps, and only an open screen can show that.
+        if (Hub.listener == null && !Updater.mayInstall(app)) {
             flash = "Open TV Dive on the TV first, then tap Update again."
             return
         }
-        flash = "Getting the newest version. Watch the TV, it may ask you to confirm."
+        flash = if (Updater.mayInstall(app)) {
+            "Getting the newest version. TV Dive closes for a moment while it goes in."
+        } else {
+            "Getting the newest version. Watch the TV, it will ask you to allow it."
+        }
         pool.execute {
             val note = Updater.downloadAndInstall(app, http)
             AppLog.add("update", note)
@@ -284,6 +309,50 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
         if (listener != null) return listener.onToolCommand(name, parsed)
         if (NavService.instance != null) return app.agent.runTool(name, parsed).text
         return "failed: open TV Dive on the TV first"
+    }
+
+    private fun reports(form: Map<String, String>) {
+        form["reports_repo"]?.let { raw ->
+            val repo = GitHubFiles.cleanRepo(raw)
+            if (repo.isNotEmpty() && !GitHubFiles.validRepo(repo)) {
+                flash = "The repo should look like yourname/family-app-reports. Nothing was changed."
+                return
+            }
+            prefs.reportsRepo = repo
+        }
+        form["reports_token"]?.trim()?.takeIf { it.isNotEmpty() }?.let { prefs.reportsToken = it }
+        form["caretaker"]?.trim()?.takeIf { it.isNotEmpty() }?.let { prefs.caretaker = it }
+        if (BuildConfig.DEBUG) form["reports_api"]?.let { prefs.reportsApi = it }
+        AppLog.add(
+            "setup",
+            "reports saved from phone: repo " + prefs.reportsRepo.ifEmpty { "missing" } +
+                ", token " + (if (prefs.reportsToken.isEmpty()) "missing" else "set") + ", tell " + prefs.caretaker
+        )
+        if (!app.reporter.on()) {
+            flash = "Saved. Reports stay off until both the repo and the token are filled in."
+            return
+        }
+        val note = app.reporter.test()
+        // The first check-in tries both keys, which takes a moment. It follows by itself.
+        pool.execute { app.upkeep.run("phone") }
+        flash = "Saved. Test report: $note"
+    }
+
+    /** Test builds only. Lets the emulator test stand in for GitHub, for a new release and for the night. */
+    private fun debug(form: Map<String, String>): String {
+        form["latest"]?.let { Updater.testLatest = it.ifEmpty { null } }
+        form["apk"]?.let { Updater.testApkUrl = it.ifEmpty { null } }
+        form["reports_api"]?.let { prefs.reportsApi = it }
+        if (form["quiet"] == "1") prefs.lastUseAt = 0L
+        if (form["fresh_day"] == "1") prefs.lastCheckinDay = ""
+        if (form["retry"] == "1") prefs.updateTried = ""
+        form["was"]?.let { prefs.lastVersion = it }
+        if (form["crash"] == "1") {
+            Thread({ throw IllegalStateException("A crash made on purpose by the emulator test") }, "tvdive-test-crash").start()
+            return "crashing"
+        }
+        if (form["upkeep"] == "1") return app.upkeep.run("test", form["hour"]?.toIntOrNull())
+        return "ok"
     }
 
     private fun nav(on: Boolean) {
@@ -326,6 +395,15 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
         .put("nav_front", NavService.instance?.frontPackage() ?: "")
         .put("nav_panel", NavService.instance?.panelText ?: "")
         .put("busy", app.agent.busy)
+        .put("debug", BuildConfig.DEBUG)
+        .put("reports", app.reporter.on())
+        .put("reports_waiting", app.reporter.waiting())
+        .put("reports_note", app.reporter.lastNote)
+        .put("checkin_day", prefs.lastCheckinDay)
+        .put("auto_update", prefs.autoUpdate)
+        .put("can_install", Updater.mayInstall(app))
+        .put("update_note", prefs.updateNote)
+        .put("previous_version", prefs.previousVersion)
 
     private fun page(token: String): String {
         val sb = StringBuilder()
@@ -402,6 +480,52 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
 
         screenControlSection(sb, token)
 
+        reportsSection(sb, token)
+        updateSection(sb, token)
+
+        sb.append("<p style=\"margin-top:30px\"><a href=\"/log?t=").append(token).append("\">Show the log</a></p>")
+        sb.append("</body></html>")
+        return sb.toString()
+    }
+
+    private fun reportsSection(sb: StringBuilder, token: String) {
+        val on = app.reporter.on()
+        val name = prefs.caretaker
+        sb.append("<h2>Reports</h2>")
+        sb.append("<p class=\"note\">When something goes wrong, TV Dive can save what was said, the error, what it did and a picture ")
+        sb.append("of the TV screen to a private GitHub repo, and check in there once a day. Pictures of Settings, the Play Store ")
+        sb.append("and sign-in screens are never sent. Nothing is saved or sent until both boxes below are filled in.</p>")
+        sb.append("<p>Status: ").append(if (on) "<b class=\"ok\">On</b>" else "<b class=\"no\">Off</b>").append("</p>")
+        if (on) {
+            val zone = TimeZone.getDefault()
+            sb.append("<p class=\"note\">Last check-in: ").append(esc(prefs.lastCheckinDay.ifEmpty { "none yet" }))
+            sb.append(". Waiting to be sent: ").append(app.reporter.waiting()).append(".")
+            if (app.reporter.lastSentAt > 0) {
+                sb.append(" Last report sent: ").append(esc(ReportFormat.stamp(app.reporter.lastSentAt, zone).replace('T', ' ').take(16))).append(".")
+            }
+            if (app.reporter.lastNote.isNotEmpty()) sb.append("<br>").append(esc(app.reporter.lastNote))
+            sb.append("</p>")
+        }
+        sb.append("<form method=\"post\" action=\"/reports?t=").append(token).append("\">")
+        sb.append("<label>Private GitHub repo ").append(badge(GitHubFiles.validRepo(prefs.reportsRepo))).append("</label>")
+        sb.append("<input name=\"reports_repo\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" ")
+        sb.append("placeholder=\"yourname/family-app-reports\" value=\"").append(esc(prefs.reportsRepo)).append("\">")
+        sb.append("<label>GitHub token for that repo ").append(badge(prefs.reportsToken.isNotEmpty())).append("</label>")
+        sb.append("<input name=\"reports_token\" type=\"password\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" placeholder=\"github_pat_...\">")
+        sb.append("<p class=\"note\">Use a fine-grained token that can reach only that repo, with the permission ")
+        sb.append("Contents: Read and write. It is kept on the TV box only. Leave the box empty to keep the saved token.</p>")
+        sb.append("<label>Who looks after this TV</label>")
+        sb.append("<input name=\"caretaker\" dir=\"auto\" maxlength=\"").append(Prefs.MAX_NAME).append("\" value=\"").append(esc(name)).append("\">")
+        sb.append("<p class=\"note\">With reports on, saying &quot;").append(esc(name))
+        sb.append(" ko batao, yeh theek kaam nahi kar raha&quot; leaves a note for this person.</p>")
+        sb.append("<button type=\"submit\">Save and send a test report</button></form>")
+        if (on) {
+            sb.append("<form method=\"post\" action=\"/reports_off?t=").append(token).append("\">")
+            sb.append("<button type=\"submit\" class=\"quiet\">Turn off reports</button></form>")
+        }
+    }
+
+    private fun updateSection(sb: StringBuilder, token: String) {
         sb.append("<h2>Update</h2>")
         val latest = Updater.latestVersion(quickHttp)
         val installed = BuildConfig.VERSION_NAME
@@ -410,13 +534,25 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
             Versions.isNewer(latest, installed) -> "The TV has version $installed. Version $latest is ready."
             else -> "The TV has version $installed, which is the newest."
         }
-        sb.append("<p class=\"note\">").append(esc(versionNote)).append(" TV Dive must be open on the TV.</p>")
+        sb.append("<p class=\"note\">").append(esc(versionNote)).append("</p>")
+        val may = Updater.mayInstall(app)
+        if (prefs.autoUpdate) {
+            sb.append("<p>Automatic updates: <b class=\"ok\">On</b></p>")
+            sb.append("<p class=\"note\">A new version installs by itself at night, when nobody is using the TV.</p>")
+        } else {
+            sb.append("<p>Automatic updates: <b class=\"no\">Off</b></p>")
+        }
+        if (!may) {
+            sb.append("<p class=\"note no\">Android has not been told yet that TV Dive may install updates, so it cannot update ")
+            sb.append("by itself. Do this once: open TV Dive on the TV, tap the button below, and say yes on the TV.</p>")
+        }
+        if (prefs.updateNote.isNotEmpty()) sb.append("<p class=\"note\">Last: ").append(esc(prefs.updateNote)).append("</p>")
         sb.append("<form method=\"post\" action=\"/update?t=").append(token).append("\">")
-        sb.append("<button type=\"submit\">Update the TV app</button></form>")
-
-        sb.append("<p style=\"margin-top:30px\"><a href=\"/log?t=").append(token).append("\">Show the log</a></p>")
-        sb.append("</body></html>")
-        return sb.toString()
+        sb.append("<button type=\"submit\">Update the TV app now</button></form>")
+        sb.append("<form method=\"post\" action=\"/auto?t=").append(token).append("\">")
+        sb.append("<input type=\"hidden\" name=\"on\" value=\"").append(if (prefs.autoUpdate) "0" else "1").append("\">")
+        sb.append("<button type=\"submit\" class=\"quiet\">")
+        sb.append(if (prefs.autoUpdate) "Turn off automatic updates" else "Turn on automatic updates").append("</button></form>")
     }
 
     private fun screenControlSection(sb: StringBuilder, token: String) {

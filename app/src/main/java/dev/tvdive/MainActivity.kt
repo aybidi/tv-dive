@@ -238,6 +238,8 @@ class MainActivity : Activity(), Hub.Listener {
         cancelWork()
         val mine = newSession()
         setState(State.LISTENING)
+        // Someone is at the TV. An update that is waiting holds off for a while.
+        prefs.lastUseAt = System.currentTimeMillis()
         heardText = ""
         micSilent = false
         setupPanel.visibility = View.GONE
@@ -277,7 +279,12 @@ class MainActivity : Activity(), Hub.Listener {
                     ui.post {
                         if (session != mine) return@post
                         if (state != State.LISTENING && state != State.FINISHING) return@post
-                        if (error != null) showError("Speech problem: $error") else utteranceDone(text)
+                        if (error != null) {
+                            app.reporter.problem(ReportFormat.ERROR, heardText, "Speech problem: $error")
+                            showError("Speech problem: $error")
+                        } else {
+                            utteranceDone(text)
+                        }
                     }
                 }
             }
@@ -304,7 +311,12 @@ class MainActivity : Activity(), Hub.Listener {
             onWorkingSource = { source -> rememberMicSource(source) },
             onError = { message ->
                 AppLog.add("mic", message)
-                ui.post { if (session == mine) showError(message) }
+                ui.post {
+                    if (session == mine) {
+                        app.reporter.problem(ReportFormat.ERROR, "", "Microphone problem: $message")
+                        showError(message)
+                    }
+                }
             }
         )
         mic = recorder
@@ -312,6 +324,8 @@ class MainActivity : Activity(), Hub.Listener {
 
         after(NO_SPEECH_MS) {
             if (state == State.LISTENING && heardText.isBlank()) {
+                // Hearing nothing is usually a button pressed by accident. A mic that only sends silence is a fault.
+                if (micSilent) app.reporter.problem(ReportFormat.ERROR, "", "The microphone is sending silence.")
                 showError(
                     if (micSilent) {
                         "The microphone is sending silence. Check the mic switch on the box, then press OK."
@@ -401,6 +415,11 @@ class MainActivity : Activity(), Hub.Listener {
         val failed = results.filter { !it.ok }
         if (failed.isNotEmpty()) {
             showError(failed.joinToString("\n") { it.message })
+            return
+        }
+        if (results.any { it.readable }) {
+            // Something to read in full, such as "your note was taken". It stays up like an answer.
+            showAnswer(results.joinToString("\n") { it.message })
             return
         }
         letOthersResume()
