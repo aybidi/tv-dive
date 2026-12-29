@@ -1,8 +1,10 @@
 name: Build
 
-# Every push builds the app, tests it, and publishes it as the newest release.
-# The newest build is always at:
+# Every push builds the app and tests it, here and on an Android TV emulator.
+# Pushes to main and claude/first-build are also published as the newest release, which is
+# what the TV box updates itself from:
 #   https://github.com/<owner>/<repo>/releases/latest/download/tv-dive.apk
+# Other branches are published as pre-releases, so trying something out never reaches the box.
 
 on:
   push:
@@ -18,7 +20,8 @@ concurrency:
 
 env:
   VERSION_CODE: ${{ github.run_number }}
-  VERSION_NAME: 0.1.${{ github.run_number }}
+  VERSION_NAME: 0.2.${{ github.run_number }}
+  NEWEST: ${{ github.ref_name == 'main' || github.ref_name == 'claude/first-build' }}
 
 jobs:
   build:
@@ -101,8 +104,15 @@ jobs:
             echo
             echo "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/tv-dive.apk"
           } > notes.md
+          if [ "$NEWEST" = "true" ]; then
+            kind="--latest"
+            title="TV Dive $VERSION_NAME"
+          else
+            kind="--prerelease --latest=false"
+            title="TV Dive $VERSION_NAME (trial build, not for the box)"
+          fi
           gh release create "$tag" tv-dive.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "TV Dive $VERSION_NAME" --notes-file notes.md --latest \
+            --title "$title" --notes-file notes.md $kind \
             || gh release upload "$tag" tv-dive.apk --repo "$GITHUB_REPOSITORY" --clobber
 
   smoke:

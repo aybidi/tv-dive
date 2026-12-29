@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TV Dive</string>
+    <string name="nav_label">TV Dive screen control</string>
+    <string name="nav_summary">Lets TV Dive look at the screen and press remote buttons for your commands.</string>
+    <string name="nav_description">When you give TV Dive a command, it can look at what is on screen and press remote buttons in the app in front, for things like picking a profile. A picture of the screen is sent to Claude for that command. It never presses OK on buying, paying, installing, deleting or signing in, and it stays out of Settings and the Play Store.</string>
 </resources>

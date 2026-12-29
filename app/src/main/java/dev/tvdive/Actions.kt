@@ -1,26 +1,29 @@
 package dev.tvdive
 
-import android.app.Activity
 import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.provider.Settings
 import android.view.KeyEvent
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 
 /** What happened when an action ran. [opensSomething] is true when another app is now on screen. */
 class ActionResult(val ok: Boolean, val message: String, val opensSomething: Boolean)
 
 /**
- * Carries out Claude's tool calls on the TV.
+ * Carries out Claude's plain tool calls on the TV: opening apps, YouTube, media keys, volume.
  * Call [run] from a background thread: some actions use the network.
  *
- * [stepAside] must close the voice panel and give the sound back to the app underneath.
+ * [launch] must start another app's screen and say whether Android accepted it.
+ * [stepAside] must close the voice panel (if it is up) and give the sound back to the app underneath.
  */
-class Actions(private val activity: Activity, private val http: OkHttpClient, private val stepAside: () -> Unit) {
+class Actions(
+    private val ctx: Context,
+    private val http: OkHttpClient,
+    private val launch: (Intent) -> Boolean,
+    private val stepAside: () -> Unit
+) {
 
     fun run(call: ToolCall): ActionResult {
         AppLog.add("action", call.name + " " + call.input.toString())
@@ -50,13 +53,13 @@ class Actions(private val activity: Activity, private val http: OkHttpClient, pr
             val ok = launch(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             return if (ok) ActionResult(true, "Opening Settings", true) else ActionResult(false, "Settings did not open.", false)
         }
-        val installed = Apps.installed(activity)
+        val installed = Apps.installed(ctx)
         val match = Apps.find(name, installed)
         if (match == null) {
             AppLog.add("action", "apps on this TV: " + installed.joinToString(", ") { it.label })
             return ActionResult(false, "I could not find an app called \"$name\" on this TV.", false)
         }
-        val intent = Apps.launchIntent(activity, match.pkg)
+        val intent = Apps.launchIntent(ctx, match.pkg)
             ?: return ActionResult(false, match.label + " cannot be opened from here.", false)
         return if (launch(intent)) {
             ActionResult(true, "Opening " + match.label, true)
@@ -77,7 +80,7 @@ class Actions(private val activity: Activity, private val http: OkHttpClient, pr
         val pick = YouTubeParse.pick(results, live)
         if (pick == null) {
             // No direct match: show the results in the YouTube app so the user can choose.
-            val ok = launch(YouTube.viewIntent(activity, YouTube.resultsUrl(query, null)))
+            val ok = launch(YouTube.viewIntent(ctx, YouTube.resultsUrl(query, null)))
             return if (ok) {
                 ActionResult(true, "Showing YouTube results for \"$query\"", true)
             } else {
@@ -85,7 +88,7 @@ class Actions(private val activity: Activity, private val http: OkHttpClient, pr
             }
         }
         AppLog.add("youtube", "picked " + pick.id + " \"" + pick.title + "\" by " + pick.channel + (if (pick.live) " (live)" else ""))
-        return if (launch(YouTube.viewIntent(activity, YouTube.watchUrl(pick.id)))) {
+        return if (launch(YouTube.viewIntent(ctx, YouTube.watchUrl(pick.id)))) {
             ActionResult(true, "Playing: " + pick.title, true)
         } else {
             ActionResult(false, "YouTube did not open. Is the YouTube app installed?", false)
@@ -94,7 +97,7 @@ class Actions(private val activity: Activity, private val http: OkHttpClient, pr
 
     private fun searchYouTube(query: String): ActionResult {
         if (query.isBlank()) return ActionResult(false, "I did not catch what to search for.", false)
-        return if (launch(YouTube.viewIntent(activity, YouTube.resultsUrl(query, null)))) {
+        return if (launch(YouTube.viewIntent(ctx, YouTube.resultsUrl(query, null)))) {
             ActionResult(true, "Searching YouTube for \"$query\"", true)
         } else {
             ActionResult(false, "YouTube did not open. Is the YouTube app installed?", false)
@@ -107,7 +110,7 @@ class Actions(private val activity: Activity, private val http: OkHttpClient, pr
         val search = Intent(SearchManager.INTENT_ACTION_GLOBAL_SEARCH)
             .putExtra(SearchManager.QUERY, title)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (search.resolveActivity(activity.packageManager) != null && launch(search)) {
+        if (search.resolveActivity(ctx.packageManager) != null && launch(search)) {
             return ActionResult(true, "Looking up \"$title\"", true)
         }
         AppLog.add("action", "no TV search on this device, using YouTube")
@@ -126,7 +129,7 @@ class Actions(private val activity: Activity, private val http: OkHttpClient, pr
             "stop" -> Pair(KeyEvent.KEYCODE_MEDIA_STOP, "Stopped")
             else -> return ActionResult(false, "I don't know the playback action \"$action\".", false)
         }
-        val audio = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         // While the voice panel is up, the player underneath is on hold: we took the sound, and some
         // apps also wait while they are covered. A player in that state may ignore a key, or undo it
         // when it gets the sound back. So: press pause once now (players that listen stay quiet), give
@@ -145,7 +148,7 @@ class Actions(private val activity: Activity, private val http: OkHttpClient, pr
     }
 
     private fun volume(action: String, steps: Int): ActionResult {
-        val audio = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val stream = AudioManager.STREAM_MUSIC
         val count = steps.coerceIn(1, 10)
         val before = audio.getStreamVolume(stream)
@@ -179,24 +182,6 @@ class Actions(private val activity: Activity, private val http: OkHttpClient, pr
     private fun goHome(): ActionResult {
         val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return if (launch(home)) ActionResult(true, "Going home", true) else ActionResult(false, "Home did not open.", false)
-    }
-
-    /** Starts another app's screen from the main thread and reports whether Android accepted it. */
-    private fun launch(intent: Intent): Boolean {
-        val done = CountDownLatch(1)
-        var ok = false
-        activity.runOnUiThread {
-            try {
-                activity.startActivity(intent)
-                ok = true
-            } catch (e: Exception) {
-                AppLog.add("action", "could not start " + intent + ": " + e.message)
-            } finally {
-                done.countDown()
-            }
-        }
-        done.await(4, TimeUnit.SECONDS)
-        return ok
     }
 
     companion object {

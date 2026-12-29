@@ -16,8 +16,6 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import org.json.JSONObject
 
 /**
@@ -31,9 +29,6 @@ class MainActivity : Activity(), Hub.Listener {
     private lateinit var app: App
     private lateinit var prefs: Prefs
     private val ui = Handler(Looper.getMainLooper())
-    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
-    private val brain: Brain by lazy { Brain(app.http, { prefs.claudeKey }, { prefs.claudeModel }) }
-    private val actions: Actions by lazy { Actions(this, app.http) { stepAside() } }
 
     private lateinit var setupPanel: View
     private lateinit var setupTitle: TextView
@@ -57,10 +52,8 @@ class MainActivity : Activity(), Hub.Listener {
     @Volatile
     private var session = 0
 
-    /** True while Claude's actions are running. Opening another app hides this screen, which must not cancel them. */
-    @Volatile
-    private var executing = false
-    private val gate = Any()
+    /** True once the command has been passed to screen control, which carries on after this screen closes. */
+    private var handedOver = false
 
     private var pendingLaunch = false
     private var askedPermission = false
@@ -107,6 +100,7 @@ class MainActivity : Activity(), Hub.Listener {
     override fun onStart() {
         super.onStart()
         Hub.listener = this
+        Hub.activity = this
         Hub.state = state.name.lowercase()
     }
 
@@ -122,13 +116,14 @@ class MainActivity : Activity(), Hub.Listener {
     override fun onStop() {
         super.onStop()
         if (Hub.listener === this) Hub.listener = null
+        if (Hub.activity === this) Hub.activity = null
         Hub.state = "closed"
         // The permission question may cover this screen for a moment. Stay put so the answer can arrive.
         if (isChangingConfigurations || awaitingPermission) return
         // Something else is on screen now. Stop listening, and never linger as an invisible screen.
-        synchronized(gate) {
-            if (!executing) session++
-        }
+        // A command that is still waiting for Claude is dropped. One that is already acting carries on:
+        // opening another app is exactly what hides this screen.
+        if (!handedOver) app.agent.cancelUnlessActing()
         cancelWork()
         if (!isFinishing) finish()
     }
@@ -136,10 +131,16 @@ class MainActivity : Activity(), Hub.Listener {
     override fun onDestroy() {
         super.onDestroy()
         cancelWork()
-        worker.shutdown()
     }
 
     private fun handleLaunch() {
+        // Pressing the button while screen control is still busy with the last command means: stop that.
+        val nav = NavService.instance
+        if (nav != null && state == State.IDLE) {
+            if (app.agent.busy) AppLog.add("ui", "the button was pressed again, stopping the running command")
+            app.agent.cancel()
+            nav.hidePanel()
+        }
         when {
             !prefs.hasKeys() -> showSetup()
             state == State.LISTENING -> finishUtterance()
@@ -352,6 +353,19 @@ class MainActivity : Activity(), Hub.Listener {
 
     private fun think(said: String) {
         val mine = session
+        val nav = NavService.instance
+        if (nav != null) {
+            // Screen control is on. It shows its own small panel and can press buttons in the app underneath,
+            // which only works once this screen is out of the way.
+            AppLog.add("ui", "passing the command to screen control")
+            handedOver = true
+            app.agent.start(said, nav.ui(said))
+            letOthersResume()
+            setState(State.DONE)
+            finish()
+            return
+        }
+
         setState(State.THINKING)
         setupPanel.visibility = View.GONE
         voicePanel.visibility = View.VISIBLE
@@ -362,39 +376,23 @@ class MainActivity : Activity(), Hub.Listener {
         level.visibility = View.GONE
         hint.text = "Back: cancel"
 
-        worker.execute {
-            try {
-                val labels = Apps.installed(this).map { it.label }
-                val result = brain.ask(said, labels, Hub.recent())
-                synchronized(gate) {
-                    if (session != mine) return@execute
-                    executing = true
-                }
-                if (result.calls.isEmpty()) {
-                    executing = false
-                    Hub.remember("\"$said\" -> answered in words")
-                    val reply = result.text.ifEmpty { "I'm not sure what to do with that." }
-                    ui.post { if (session == mine) showAnswer(reply) }
-                } else {
-                    val results = ArrayList<ActionResult>()
-                    for (call in result.calls) {
-                        if (session != mine) break
-                        results.add(actions.run(call))
-                    }
-                    executing = false
-                    Hub.remember("\"$said\" -> " + result.calls.joinToString("; ") { it.name + " " + it.input })
-                    ui.post { if (session == mine) showDone(results) }
-                }
-            } catch (e: BrainException) {
-                executing = false
-                val message = e.message ?: "Claude had a problem."
-                ui.post { if (session == mine) showError(message) }
-            } catch (e: Exception) {
-                executing = false
-                AppLog.add("ui", "unexpected: " + e.javaClass.simpleName + ": " + e.message)
-                ui.post { if (session == mine) showError("Something went wrong: " + (e.message ?: e.javaClass.simpleName)) }
+        app.agent.start(said, object : AgentUi {
+            override fun status(text: String) {
+                ui.post { if (session == mine && state == State.THINKING) showStatus(text, problem = false) }
             }
-        }
+
+            override fun answer(text: String) {
+                ui.post { if (session == mine) showAnswer(text) }
+            }
+
+            override fun problem(text: String) {
+                ui.post { if (session == mine) showError(text) }
+            }
+
+            override fun finished(results: List<ActionResult>) {
+                ui.post { if (session == mine) showDone(results) }
+            }
+        })
     }
 
     private fun showDone(results: List<ActionResult>) {
@@ -489,6 +487,7 @@ class MainActivity : Activity(), Hub.Listener {
 
     private fun close() {
         newSession()
+        app.agent.cancel()
         cancelWork()
         finish()
     }
@@ -497,7 +496,7 @@ class MainActivity : Activity(), Hub.Listener {
      * Closes the panel and hands the sound back while Claude's actions are still running.
      * Media keys only work reliably on a player that is in front and not on hold.
      */
-    private fun stepAside() {
+    override fun stepAside() {
         runOnUiThread {
             letOthersResume()
             if (!isFinishing) finish()
@@ -530,10 +529,10 @@ class MainActivity : Activity(), Hub.Listener {
             }
             return "ok: shown"
         }
-        val result = actions.run(ToolCall(name, input))
+        val outcome = app.agent.runTool(name, input)
         // Same as after a spoken command: once another app is opening, get out of its way.
-        if (result.opensSomething) ui.postDelayed({ if (!isFinishing) finish() }, 700)
-        return (if (result.ok) "ok: " else "failed: ") + result.message
+        if (outcome.result?.opensSomething == true) ui.postDelayed({ if (!isFinishing) finish() }, 700)
+        return outcome.text
     }
 
     override fun onSettingsChanged() {
@@ -589,9 +588,9 @@ class MainActivity : Activity(), Hub.Listener {
         clearTimers()
     }
 
-    private fun newSession(): Int = synchronized(gate) {
+    private fun newSession(): Int {
         session++
-        session
+        return session
     }
 
     /** Stops the microphone, the speech connection and any timers. Safe to call at any time. */

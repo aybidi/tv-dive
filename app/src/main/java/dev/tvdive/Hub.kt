@@ -1,5 +1,6 @@
 package dev.tvdive
 
+import android.app.Activity
 import android.content.Intent
 import org.json.JSONObject
 
@@ -19,10 +20,17 @@ object Hub {
 
         /** Android wants the user to confirm an update. Only a screen that is showing may open that question. */
         fun onConfirmUpdate(question: Intent)
+
+        /** Close the voice panel and give the sound back to the app underneath, while actions are still running. */
+        fun stepAside()
     }
 
     @Volatile
     var listener: Listener? = null
+
+    /** TV Dive's own screen while it is showing. Other apps' screens are best started from it. */
+    @Volatile
+    var activity: Activity? = null
 
     /** Which microphone Android gave us last time, for the phone page and the log. */
     @Volatile

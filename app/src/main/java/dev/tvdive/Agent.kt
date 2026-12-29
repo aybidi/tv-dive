@@ -1,0 +1,417 @@
+package dev.tvdive
+
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** What came out of running one tool. */
+class ToolOutcome(
+    /** What to tell Claude about it. */
+    val text: String,
+    /** A picture of the screen for Claude, when the tool looked. */
+    val jpeg: ByteArray? = null,
+    /** Set for plain actions, for the summary shown to the user. */
+    val result: ActionResult? = null
+)
+
+/** Runs the tools Claude calls. The real one is [BoxTools]; tests use a fake. */
+interface ToolRunner {
+    /** True for tools that read or operate the screen. After one of those, Claude gets another turn. */
+    fun continues(name: String): Boolean
+
+    fun run(call: ToolCall): ToolOutcome
+
+    /** A few words for the status line while this tool runs. */
+    fun describe(call: ToolCall): String
+}
+
+sealed class AgentOutcome {
+    /** Claude has words for the user to read. */
+    class Answer(val text: String) : AgentOutcome()
+
+    /** The actions are done. [results] holds the plain actions that ran, which may be none. */
+    class Finished(val results: List<ActionResult>) : AgentOutcome()
+
+    class Problem(val text: String) : AgentOutcome()
+
+    object Cancelled : AgentOutcome()
+}
+
+/**
+ * One spoken command, from first request to finish.
+ *
+ * A simple command is a single exchange: Claude calls a tool or two and that is it.
+ * With screen control on, Claude can also look and press. After those tools it gets the result
+ * (with a picture) and another turn, until it says it is done or runs out of turns.
+ *
+ * No Android code in here, so it can be unit tested.
+ */
+class AgentLoop(private val thinker: Thinker, private val runner: ToolRunner, private val maxTurns: Int = MAX_TURNS) {
+
+    /**
+     * [cancelled] is asked between steps. [beginActing] is called once before the first tool runs and
+     * may return false to stop (the user left while Claude was still thinking).
+     */
+    fun run(
+        system: String,
+        tools: JSONArray,
+        said: String,
+        cancelled: () -> Boolean,
+        beginActing: () -> Boolean,
+        onStatus: (String) -> Unit
+    ): AgentOutcome {
+        val messages = BrainProtocol.firstMessages(said)
+        val results = ArrayList<ActionResult>()
+        var acting = false
+        var turn = 0
+        while (true) {
+            if (cancelled()) return AgentOutcome.Cancelled
+            val reply = thinker.send(system, messages, tools)
+            if (cancelled()) return AgentOutcome.Cancelled
+            if (!acting) {
+                if (!beginActing()) return AgentOutcome.Cancelled
+                acting = true
+            }
+
+            var goOn = false
+            var done = false
+            val toolResults = JSONArray()
+            val answered = HashSet<String>()
+            for (call in reply.calls) {
+                if (cancelled()) return AgentOutcome.Cancelled
+                answered.add(call.id)
+                if (call.name == BrainProtocol.DONE) {
+                    done = true
+                    toolResults.put(toolResult(call.id, "ok", null))
+                    continue
+                }
+                onStatus(runner.describe(call))
+                val outcome = try {
+                    runner.run(call)
+                } catch (e: Exception) {
+                    ToolOutcome("failed: " + (e.message ?: e.javaClass.simpleName))
+                }
+                if (outcome.result != null) results.add(outcome.result)
+                if (runner.continues(call.name)) goOn = true
+                toolResults.put(toolResult(call.id, outcome.text, outcome.jpeg))
+            }
+
+            if (reply.spoken) return AgentOutcome.Answer(reply.text)
+            if (reply.calls.isEmpty()) {
+                return AgentOutcome.Answer(reply.text.ifEmpty { "I'm not sure what to do with that." })
+            }
+            if (done || !goOn) return AgentOutcome.Finished(results)
+
+            turn++
+            if (turn >= maxTurns) return AgentOutcome.Problem("That took too many steps, so I stopped.")
+            // Claude expects a result for every tool call it made, including any that were not run here.
+            for (i in 0 until reply.content.length()) {
+                val block = reply.content.optJSONObject(i) ?: continue
+                if (block.optString("type", "") != "tool_use") continue
+                val id = block.optString("id", "")
+                if (id.isNotEmpty() && answered.add(id)) toolResults.put(toolResult(id, "ok", null))
+            }
+            messages.put(JSONObject().put("role", "assistant").put("content", reply.content))
+            messages.put(JSONObject().put("role", "user").put("content", toolResults))
+            dropOldPictures(messages, PICTURES_KEPT)
+            onStatus("Thinking...")
+        }
+    }
+
+    companion object {
+        const val MAX_TURNS = 14
+        const val PICTURES_KEPT = 2
+
+        fun toolResult(id: String, text: String, jpeg: ByteArray?): JSONObject {
+            val content = JSONArray().put(JSONObject().put("type", "text").put("text", text))
+            if (jpeg != null) {
+                val source = JSONObject()
+                    .put("type", "base64")
+                    .put("media_type", "image/jpeg")
+                    .put("data", Base64.getEncoder().encodeToString(jpeg))
+                content.put(JSONObject().put("type", "image").put("source", source))
+            }
+            return JSONObject().put("type", "tool_result").put("tool_use_id", id).put("content", content)
+        }
+
+        /** Keeps the pictures of the newest [keep] turns and swaps older ones for a short note, to keep requests small. */
+        fun dropOldPictures(messages: JSONArray, keep: Int) {
+            var turnsWithPictures = 0
+            for (m in messages.length() - 1 downTo 0) {
+                val message = messages.optJSONObject(m) ?: continue
+                val content = message.optJSONArray("content") ?: continue
+                var hasPicture = false
+                for (r in 0 until content.length()) {
+                    val inner = content.optJSONObject(r)?.optJSONArray("content") ?: continue
+                    for (b in 0 until inner.length()) {
+                        if (inner.optJSONObject(b)?.optString("type", "") != "image") continue
+                        hasPicture = true
+                        if (turnsWithPictures >= keep) {
+                            inner.put(b, JSONObject().put("type", "text").put("text", "(An older picture was here.)"))
+                        }
+                    }
+                }
+                if (hasPicture) turnsWithPictures++
+            }
+        }
+    }
+}
+
+/** Where a command's progress and result are shown: the voice panel, or the small overlay of screen control. */
+interface AgentUi {
+    fun status(text: String)
+    fun answer(text: String)
+    fun problem(text: String)
+    fun finished(results: List<ActionResult>)
+}
+
+/** Starts other apps' screens from wherever TV Dive currently is: its own screen, or the screen-control service. */
+object Launch {
+    private val main = Handler(Looper.getMainLooper())
+
+    fun start(app: Context, intent: Intent): Boolean {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (Looper.myLooper() == Looper.getMainLooper()) return startNow(app, intent)
+        val done = CountDownLatch(1)
+        var ok = false
+        main.post {
+            ok = startNow(app, intent)
+            done.countDown()
+        }
+        done.await(4, TimeUnit.SECONDS)
+        return ok
+    }
+
+    private fun startNow(app: Context, intent: Intent): Boolean {
+        // An open screen may always start another. The screen-control service may too. The bare app may be refused.
+        val from: Context = Hub.activity ?: NavService.instance ?: app
+        return try {
+            from.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            AppLog.add("action", "could not start " + intent + ": " + e.message)
+            false
+        }
+    }
+}
+
+/** The tools as they really run on the box. */
+class BoxTools(private val app: App) : ToolRunner {
+    private val actions = Actions(app, app.http, { intent -> Launch.start(app, intent) }, { Hub.listener?.stepAside() })
+
+    /** The last picture taken for Claude, so the phone page can show what TV Dive saw. */
+    @Volatile
+    var lastPicture: ByteArray? = null
+        private set
+
+    @Volatile
+    private var lastOpenedAt = 0L
+
+    override fun continues(name: String): Boolean = name == BrainProtocol.LOOK || name == BrainProtocol.PRESS
+
+    override fun describe(call: ToolCall): String = when (call.name) {
+        BrainProtocol.LOOK -> "Looking at the screen..."
+        BrainProtocol.PRESS -> "Pressing " + buttons(call.input).joinToString(", ")
+        "open_app" -> "Opening " + call.input.optString("app", "the app")
+        "play_youtube" -> "Finding \"" + call.input.optString("query", "") + "\""
+        "search_youtube" -> "Searching YouTube"
+        "find_title" -> "Looking up \"" + call.input.optString("title", "") + "\""
+        else -> "Working..."
+    }
+
+    override fun run(call: ToolCall): ToolOutcome = when (call.name) {
+        BrainProtocol.LOOK -> look(call.input.optInt("wait_seconds", 0))
+        BrainProtocol.PRESS -> press(buttons(call.input))
+        else -> {
+            val result = actions.run(call)
+            if (result.opensSomething) lastOpenedAt = System.currentTimeMillis()
+            ToolOutcome((if (result.ok) "ok: " else "failed: ") + result.message, null, result)
+        }
+    }
+
+    private fun buttons(input: JSONObject): List<String> {
+        val array = input.optJSONArray("buttons") ?: return emptyList()
+        val out = ArrayList<String>()
+        for (i in 0 until array.length()) out.add(array.optString(i, "").lowercase())
+        return out
+    }
+
+    private fun look(waitSeconds: Int): ToolOutcome {
+        val nav = NavService.instance ?: return ToolOutcome("failed: screen control is off")
+        // An app that was only just opened needs a moment to draw its first screen.
+        val sinceOpen = System.currentTimeMillis() - lastOpenedAt
+        if (sinceOpen in 0 until OPEN_SETTLE_MS) Thread.sleep(OPEN_SETTLE_MS - sinceOpen)
+        if (waitSeconds > 0) Thread.sleep(waitSeconds.coerceIn(0, 5) * 1000L)
+        // The voice panel may still be closing. Its picture is of no use to anyone.
+        nav.waitUntilClear(OWN_SCREEN_WAIT_MS)
+        return observe(nav, "")
+    }
+
+    private fun press(buttons: List<String>): ToolOutcome {
+        val nav = NavService.instance ?: return ToolOutcome("failed: screen control is off")
+        if (buttons.isEmpty()) return ToolOutcome("failed: no buttons were given")
+        for (button in buttons) {
+            if (!NavButtons.ALL.contains(button)) {
+                return ToolOutcome("failed: there is no \"$button\" button. Use up, down, left, right, ok or back.")
+            }
+        }
+        if (!nav.waitUntilClear(OWN_SCREEN_WAIT_MS)) {
+            return ToolOutcome("failed: TV Dive's own screen is open, so there is no app behind it to press buttons in.")
+        }
+        val pressed = ArrayList<String>()
+        for (button in buttons.take(MAX_BUTTONS)) {
+            // Checked before every press, because the press before may have changed what is in front.
+            val refusal = refusal(nav, button)
+            if (refusal != null) {
+                AppLog.add("nav", "refused to press " + button + " in " + nav.frontPackage())
+                val before = if (pressed.isEmpty()) "" else " Pressed before stopping: " + pressed.joinToString(", ") + "."
+                return observe(nav, "failed: $refusal$before\n")
+            }
+            if (!nav.press(button)) {
+                val before = if (pressed.isEmpty()) "" else " Pressed before that: " + pressed.joinToString(", ") + "."
+                return observe(nav, "failed: the box did not accept the $button button.$before\n")
+            }
+            pressed.add(button)
+            Thread.sleep(if (button == "ok" || button == "back") AFTER_OK_MS else AFTER_ARROW_MS)
+        }
+        AppLog.add("nav", "pressed " + pressed.joinToString(", ") + " in " + nav.frontPackage())
+        return observe(nav, "Pressed: " + pressed.joinToString(", ") + ".\n")
+    }
+
+    /** Why this button must not be pressed right now, or null when it may be. These limits hold whatever Claude asks. */
+    private fun refusal(nav: NavService, button: String): String? {
+        if (button == "back") return null
+        if (Blocked.isBlocked(nav.frontPackage())) return Blocked.REASON
+        if (button == "ok") {
+            if (nav.hasPasswordField()) return Blocked.PASSWORD_REASON
+            val label = nav.highlightedLabel()
+            if (Blocked.riskyLabel(label)) return "The highlighted item says \"" + label.take(70) + "\". " + Blocked.RISKY_REASON
+        }
+        return null
+    }
+
+    /** What the screen shows now: the app, the labels the box can read, and a picture. */
+    private fun observe(nav: NavService, note: String): ToolOutcome {
+        val outline = nav.outline()
+        val jpeg = nav.screenshot()
+        if (jpeg != null) lastPicture = jpeg
+        val sb = StringBuilder(note)
+        sb.append("App on screen: ").append(nav.frontApp()).append('\n')
+        if (outline.isEmpty()) {
+            sb.append("The box cannot read any labels in this app, so go by the picture.")
+        } else {
+            sb.append("Labels the box can read (HIGHLIGHT marks the highlighted item):\n").append(outline)
+        }
+        if (jpeg == null) sb.append("\nNo picture could be taken this time.")
+        return ToolOutcome(sb.toString(), jpeg)
+    }
+
+    companion object {
+        private const val MAX_BUTTONS = 8
+        private const val AFTER_ARROW_MS = 350L
+        private const val AFTER_OK_MS = 1100L
+        private const val OPEN_SETTLE_MS = 3000L
+        private const val OWN_SCREEN_WAIT_MS = 2500L
+    }
+}
+
+/** Runs spoken commands one at a time, for as long as the app lives. Not tied to any one screen. */
+class Agent(private val app: App) {
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private val brain = Brain(app.http, { app.prefs.claudeKey }, { app.prefs.claudeModel })
+    val tools = BoxTools(app)
+
+    private val lock = Any()
+    private var runId = 0
+
+    /** True once the current command has started pressing or opening things. */
+    @Volatile
+    var acting = false
+        private set
+
+    @Volatile
+    var busy = false
+        private set
+
+    fun start(said: String, ui: AgentUi) {
+        val mine = synchronized(lock) { ++runId }
+        worker.execute { runOne(mine, said, ui) }
+    }
+
+    /** Stops the current command as soon as it reaches its next step. */
+    fun cancel() {
+        synchronized(lock) { runId++ }
+        brain.abort()
+        NavService.instance?.hidePanel()
+    }
+
+    /** Stops a command that is still waiting for Claude. One that is already acting carries on. */
+    fun cancelUnlessActing() {
+        val stopped = synchronized(lock) {
+            if (acting) {
+                false
+            } else {
+                runId++
+                true
+            }
+        }
+        if (stopped) brain.abort()
+    }
+
+    /** Runs one tool directly, without Claude. For the phone page and tests. */
+    fun runTool(name: String, input: JSONObject): ToolOutcome = tools.run(ToolCall(name, input))
+
+    private fun current(mine: Int): Boolean = synchronized(lock) { runId == mine }
+
+    private fun runOne(mine: Int, said: String, ui: AgentUi) {
+        if (!current(mine)) return
+        busy = true
+        acting = false
+        try {
+            val nav = NavService.instance
+            val labels = Apps.installed(app).map { it.label }
+            val system = BrainProtocol.systemPrompt(labels, Hub.recent(), BrainProtocol.now(), nav?.appBehind())
+            ui.status("Thinking...")
+            val outcome = AgentLoop(brain, tools).run(
+                system, BrainProtocol.tools(nav != null), said,
+                cancelled = { !current(mine) },
+                beginActing = {
+                    synchronized(lock) {
+                        if (runId == mine) acting = true
+                        runId == mine
+                    }
+                },
+                onStatus = { text -> if (current(mine)) ui.status(text) }
+            )
+            when (outcome) {
+                is AgentOutcome.Answer -> {
+                    Hub.remember("\"$said\" -> answered in words")
+                    if (current(mine)) ui.answer(outcome.text)
+                }
+                is AgentOutcome.Finished -> {
+                    val did = outcome.results.joinToString("; ") { it.message }.ifEmpty { "used the remote on screen" }
+                    Hub.remember("\"$said\" -> $did")
+                    if (current(mine)) ui.finished(outcome.results)
+                }
+                is AgentOutcome.Problem -> if (current(mine)) ui.problem(outcome.text)
+                is AgentOutcome.Cancelled -> AppLog.add("agent", "stopped: \"$said\"")
+            }
+        } catch (e: BrainException) {
+            if (current(mine)) ui.problem(e.message ?: "Claude had a problem.")
+        } catch (e: Exception) {
+            AppLog.add("agent", "unexpected: " + e.javaClass.simpleName + ": " + e.message)
+            if (current(mine)) ui.problem("Something went wrong: " + (e.message ?: e.javaClass.simpleName))
+        } finally {
+            acting = false
+            busy = false
+        }
+    }
+}

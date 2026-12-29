@@ -8,7 +8,8 @@ import sys
 from PIL import Image
 
 folder = sys.argv[1] if len(sys.argv) > 1 else "smoke-out"
-for path in sorted(glob.glob(os.path.join(folder, "*.png"))):
+paths = glob.glob(os.path.join(folder, "*.png")) + glob.glob(os.path.join(folder, "*.jpg"))
+for path in sorted(paths, key=os.path.basename):
     name = os.path.splitext(os.path.basename(path))[0]
     try:
         image = Image.open(path).convert("RGB")

@@ -53,6 +53,13 @@ class Prefs(ctx: Context) {
             sp.edit().putInt("mic_source", v).apply()
         }
 
+    /** True once the user has turned screen control on, so it is put back if Android switches it off. */
+    var navWanted: Boolean
+        get() = sp.getBoolean("nav_wanted", false)
+        set(v) {
+            sp.edit().putBoolean("nav_wanted", v).apply()
+        }
+
     /** Random secret in the setup link, so only someone who can see the TV screen can open the phone page. */
     val token: String
         @Synchronized get() {

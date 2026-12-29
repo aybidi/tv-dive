@@ -12,6 +12,8 @@ class App : Application() {
         private set
     lateinit var server: SetupServer
         private set
+    lateinit var agent: Agent
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -26,7 +28,9 @@ class App : Application() {
             "TV Dive " + BuildConfig.VERSION_NAME + " on " + Build.MANUFACTURER + " " + Build.MODEL +
                 ", Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")"
         )
+        agent = Agent(this)
         server = SetupServer(this, prefs, http)
         server.start()
+        NavSetup.keepOn(this)
     }
 }

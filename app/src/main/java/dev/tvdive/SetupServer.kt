@@ -1,6 +1,6 @@
 package dev.tvdive
 
-import android.content.Context
+import android.os.Build
 import java.io.BufferedInputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -65,7 +65,7 @@ object KeyCheck {
  * A very small web server on the home network for setup from a phone.
  * Every page needs the random code from the link shown on the TV.
  */
-class SetupServer(private val ctx: Context, private val prefs: Prefs, private val http: OkHttpClient) {
+class SetupServer(private val app: App, private val prefs: Prefs, private val http: OkHttpClient) {
     @Volatile
     var port: Int = 0
         private set
@@ -167,6 +167,20 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
                 val form = request.form()
                 text(200, act(form["name"] ?: "", form["input"] ?: "{}"))
             }
+            "POST /nav" -> {
+                nav(request.form()["on"] == "1")
+                redirect(home)
+            }
+            "POST /stop" -> {
+                app.agent.cancel()
+                AppLog.add("setup", "stop was tapped on the phone")
+                flash = "Stopped."
+                redirect(home)
+            }
+            "GET /shot.jpg" -> {
+                val picture = app.agent.tools.lastPicture
+                if (picture == null) text(404, "TV Dive has not taken a picture yet.") else HttpResponse(200, "image/jpeg", picture)
+            }
             else -> text(404, "Not found")
         }
     }
@@ -225,18 +239,23 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
     }
 
     private fun say(raw: String) {
-        val command = raw.trim()
+        val command = raw.trim().take(400)
         if (command.isEmpty()) {
             flash = "Type a command first."
             return
         }
         val listener = Hub.listener
-        if (listener == null) {
-            flash = "Open TV Dive on the TV first, then send again."
-            return
+        val nav = NavService.instance
+        when {
+            listener != null -> listener.onTextCommand(command)
+            // With screen control on, a command can run without TV Dive's own screen being open.
+            nav != null -> app.agent.start(command, nav.ui(command))
+            else -> {
+                flash = "Open TV Dive on the TV first, then send again."
+                return
+            }
         }
-        listener.onTextCommand(command.take(400))
-        flash = "Sent to the TV: " + command.take(400)
+        flash = "Sent to the TV: $command"
     }
 
     private fun update() {
@@ -246,20 +265,41 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
         }
         flash = "Getting the newest version. Watch the TV, it may ask you to confirm."
         pool.execute {
-            val note = Updater.downloadAndInstall(ctx, http)
+            val note = Updater.downloadAndInstall(app, http)
             AppLog.add("update", note)
             flash = note
         }
     }
 
     private fun act(name: String, input: String): String {
-        val listener = Hub.listener ?: return "failed: open TV Dive on the TV first"
         val parsed = try {
             JSONObject(input)
         } catch (e: Exception) {
             return "failed: input is not JSON"
         }
-        return listener.onToolCommand(name, parsed)
+        val listener = Hub.listener
+        if (listener != null) return listener.onToolCommand(name, parsed)
+        if (NavService.instance != null) return app.agent.runTool(name, parsed).text
+        return "failed: open TV Dive on the TV first"
+    }
+
+    private fun nav(on: Boolean) {
+        prefs.navWanted = on
+        val problem = if (on) NavSetup.turnOn(app) else NavSetup.turnOff(app)
+        if (problem != null) {
+            flash = problem
+            return
+        }
+        // Android connects or disconnects the service a moment after the setting changes.
+        for (i in 0 until 30) {
+            if ((NavService.instance != null) == on) break
+            Thread.sleep(100)
+        }
+        flash = when {
+            !on -> "Screen control is off."
+            NavService.instance != null -> "Screen control is on."
+            else -> "Android accepted the setting, but screen control has not started yet. Reload this page in a moment."
+        }
     }
 
     private fun status(): JSONObject = JSONObject()
@@ -271,6 +311,13 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
         .put("mic", Hub.micInfo)
         .put("screen_open", Hub.listener != null)
         .put("state", Hub.state)
+        .put("android", Build.VERSION.RELEASE)
+        .put("sdk", Build.VERSION.SDK_INT)
+        .put("nav", NavService.instance != null)
+        .put("nav_can_switch", NavSetup.canSwitch(app))
+        .put("nav_front", NavService.instance?.frontPackage() ?: "")
+        .put("nav_panel", NavService.instance?.panelText ?: "")
+        .put("busy", app.agent.busy)
 
     private fun page(token: String): String {
         val sb = StringBuilder()
@@ -284,6 +331,8 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
         sb.append("button{margin-top:18px;width:100%;padding:15px;border:0;border-radius:10px;background:#2f8fed;color:#fff;font-size:17px;font-weight:600}")
         sb.append(".ok{color:#6fdc8c}.no{color:#ffb86b}.note{font-size:14px;color:#8f99a3;line-height:1.45}")
         sb.append(".msg{background:#16324a;padding:13px;border-radius:10px;margin:14px 0;line-height:1.45}a{color:#7fd4ff}")
+        sb.append("button.quiet{background:#2a3644}ol.note{padding-left:20px}ol.note li{margin:8px 0}")
+        sb.append("pre{background:#18212b;border:1px solid #33404d;border-radius:10px;padding:12px;font-size:13px;overflow-x:auto;line-height:1.7}")
         sb.append("</style></head><body>")
         sb.append("<h1>TV Dive</h1><p class=\"note\">Version ").append(esc(BuildConfig.VERSION_NAME)).append("</p>")
 
@@ -316,7 +365,7 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
         val chosen = prefs.micType
         sb.append("<option value=\"0\"").append(if (chosen == 0) " selected" else "").append(">Automatic</option>")
         val seen = HashSet<Int>()
-        for (device in MicInfo.inputs(ctx)) {
+        for (device in MicInfo.inputs(app)) {
             if (!seen.add(device.type)) continue
             sb.append("<option value=\"").append(device.type).append("\"")
             if (device.type == chosen) sb.append(" selected")
@@ -327,10 +376,14 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
         sb.append("<button type=\"submit\">Save and test keys</button></form>")
 
         sb.append("<h2>Try a command</h2>")
-        sb.append("<p class=\"note\">Type what you would say. TV Dive must be open on the TV.</p>")
+        sb.append("<p class=\"note\">Type what you would say. ")
+        sb.append(if (NavService.instance != null) "With screen control on, TV Dive does not need to be open on the TV." else "TV Dive must be open on the TV.")
+        sb.append("</p>")
         sb.append("<form method=\"post\" action=\"/say?t=").append(token).append("\">")
         sb.append("<input name=\"text\" dir=\"auto\" placeholder=\"YouTube kholo\">")
         sb.append("<button type=\"submit\">Send to TV</button></form>")
+
+        screenControlSection(sb, token)
 
         sb.append("<h2>Update</h2>")
         val latest = Updater.latestVersion(quickHttp)
@@ -347,6 +400,51 @@ class SetupServer(private val ctx: Context, private val prefs: Prefs, private va
         sb.append("<p style=\"margin-top:30px\"><a href=\"/log?t=").append(token).append("\">Show the log</a></p>")
         sb.append("</body></html>")
         return sb.toString()
+    }
+
+    private fun screenControlSection(sb: StringBuilder, token: String) {
+        val on = NavService.instance != null
+        sb.append("<h2>Screen control</h2>")
+        sb.append("<p class=\"note\">Lets TV Dive look at the TV screen and press remote buttons inside apps, for things like ")
+        sb.append("picking a profile. While it is on, a command sends a picture of the TV screen to Claude. ")
+        sb.append("It never presses OK on buying, paying, installing, deleting or signing in, and it stays out of Settings and the Play Store.</p>")
+        sb.append("<p>Status: ").append(if (on) "<b class=\"ok\">On</b>" else "<b class=\"no\">Off</b>")
+        sb.append(" <span class=\"note\">(this box runs Android ").append(esc(Build.VERSION.RELEASE)).append(")</span></p>")
+        if (Build.VERSION.SDK_INT < 33) {
+            sb.append("<p class=\"note no\">Pressing buttons in every app needs Android 13 or newer. Update the box first: ")
+            sb.append("Settings, System, About, System update.</p>")
+        }
+        if (on) {
+            sb.append("<form method=\"post\" action=\"/stop?t=").append(token).append("\">")
+            sb.append("<button type=\"submit\">Stop the current command</button></form>")
+            sb.append("<form method=\"post\" action=\"/nav?t=").append(token).append("\"><input type=\"hidden\" name=\"on\" value=\"0\">")
+            sb.append("<button type=\"submit\" class=\"quiet\">Turn off screen control</button></form>")
+            if (app.agent.tools.lastPicture != null) {
+                sb.append("<p><a href=\"/shot.jpg?t=").append(token).append("\">See the last picture TV Dive took</a></p>")
+            }
+            return
+        }
+        if (NavSetup.canSwitch(app)) {
+            sb.append("<form method=\"post\" action=\"/nav?t=").append(token).append("\"><input type=\"hidden\" name=\"on\" value=\"1\">")
+            sb.append("<button type=\"submit\">Turn on screen control</button></form>")
+            return
+        }
+        val ip = Net.localIp() ?: "BOX-ADDRESS"
+        sb.append("<p class=\"note\">It needs a one-time step from a computer on the same Wi-Fi.</p>")
+        sb.append("<ol class=\"note\">")
+        sb.append("<li>On the TV: Settings, System, About. Go down to <b>Android TV OS build</b> and press OK 7 times.</li>")
+        sb.append("<li>On the TV: Settings, System, Developer options, <b>Wireless debugging</b>. Turn it on, then open ")
+        sb.append("<b>Pair device with pairing code</b> and leave that on screen.</li>")
+        sb.append("<li>On the computer: download <b>SDK Platform-Tools</b> from developer.android.com, unzip it, open a terminal ")
+        sb.append("in that folder and run these. Use the port numbers and the code that the TV shows.</li>")
+        sb.append("</ol>")
+        sb.append("<pre>adb pair ").append(esc(ip)).append(":PAIRING-PORT\n")
+        sb.append("adb connect ").append(esc(ip)).append(":PORT\n")
+        sb.append(esc(NavSetup.GRANT_COMMAND)).append("\n")
+        sb.append(esc(NavSetup.UNRESTRICT_COMMAND)).append("</pre>")
+        sb.append("<p class=\"note\">Then reload this page and tap Turn on. After that, turn Wireless debugging off again on the TV.</p>")
+        sb.append("<p class=\"note\">No Wireless debugging in the list? Turn on USB debugging instead, skip the pair line, and use ")
+        sb.append("<b>adb connect ").append(esc(ip)).append(":5555</b>. On a Mac or in PowerShell, type ./adb instead of adb.</p>")
     }
 
     private fun badge(saved: Boolean): String =

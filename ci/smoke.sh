@@ -25,6 +25,22 @@ state() { status | sed -n 's/.*"state":"\([^"]*\)".*/\1/p'; }
 open_app() { adb shell am start -W -n "$PKG/.MainActivity" > /dev/null 2>&1; sleep "${1:-3}"; }
 act() { curl -s --max-time 60 --data-urlencode "name=$1" --data-urlencode "input=$2" "$BASE/act?t=$TOKEN"; }
 say() { curl -s --max-time 20 -o /dev/null --data-urlencode "text=$1" "$BASE/say?t=$TOKEN"; }
+flag() { status | sed -n "s/.*\"$1\":\([a-z]*\).*/\1/p"; }          # a true/false field of /status
+field() { status | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }      # a text field of /status
+page_message() { curl -s --max-time 15 "$BASE/?t=$TOKEN" | grep -o '<div class="msg">[^<]*' | sed 's/<div class="msg">//'; }
+nav_switch() { curl -s -o /dev/null -w '%{http_code}' --max-time 30 --data "on=$1" "$BASE/nav?t=$TOKEN"; }
+# Saves the last picture TV Dive itself took of the screen, and checks that it is a real picture.
+saw() {
+  local file="$OUT/$1.jpg"
+  local code
+  code=$(curl -s --max-time 15 -o "$file" -w '%{http_code}' "$BASE/shot.jpg?t=$TOKEN")
+  if [ "$code" != "200" ]; then bad "no picture for $1 (HTTP $code)"; rm -f "$file"; return; fi
+  local magic size
+  magic=$(head -c 3 "$file" | od -An -tx1 | tr -d ' \n')
+  size=$(stat -c %s "$file")
+  if [ "$magic" = "ffd8ff" ] && [ "$size" -gt 6000 ]; then echo "ok: picture $1 is a JPEG of $size bytes"; else bad "picture $1 looks wrong ($magic, $size bytes)"; fi
+}
+highlight() { echo "$1" | grep -m1 'HIGHLIGHT' | tr -d '\r'; }
 
 note "Device"
 adb wait-for-device
@@ -164,20 +180,168 @@ adb shell input keyevent KEYCODE_BACK
 sleep 2
 expect "Back closed TV Dive" "false" "$(status | sed -n 's/.*"screen_open":\([a-z]*\).*/\1/p')"
 
+note "Screen control: off until the one-time command has been run"
+open_app 3
+st=$(status)
+echo "status: $st"
+expect "screen control starts off" '"nav":false' "$st"
+expect "it cannot switch itself on yet" '"nav_can_switch":false' "$st"
+curl -s --max-time 15 "$BASE/?t=$TOKEN" > "$OUT/page-nav-before.html"
+expect "the page gives the one-time command" "adb shell pm grant dev.tvdive android.permission.WRITE_SECURE_SETTINGS" "$(cat "$OUT/page-nav-before.html")"
+expect "the page gives the second command" "adb shell appops set dev.tvdive ACCESS_RESTRICTED_SETTINGS allow" "$(cat "$OUT/page-nav-before.html")"
+expect "asking to turn it on answers" "303" "$(nav_switch 1)"
+expect "and says what is missing" "one-time command" "$(page_message)"
+expect "it is still off" "false" "$(flag nav)"
+expect "looking is refused while it is off" "failed: screen control is off" "$(act look '{}')"
+expect "pressing is refused while it is off" "failed: screen control is off" "$(act press '{"buttons":["down"]}')"
+
+note "Screen control: the one-time command, the way it is run from a computer"
+adb shell pm grant "$PKG" android.permission.WRITE_SECURE_SETTINGS
+expect "TV Dive may now switch it on" "true" "$(flag nav_can_switch)"
+# A real box holds back apps installed from a file ("restricted settings"). Put the emulator in that state first.
+adb shell appops set "$PKG" ACCESS_RESTRICTED_SETTINGS deny 2>&1 | tr -d '\r'
+echo "restricted settings: $(adb shell appops get "$PKG" ACCESS_RESTRICTED_SETTINGS 2>&1 | tr -d '\r')"
+expect "turning it on answers" "303" "$(nav_switch 1)"
+echo "page says: $(page_message)"
+sleep 2
+if [ "$(flag nav)" = "true" ]; then
+  echo "note: screen control started even while restricted settings were denied"
+else
+  echo "note: screen control did NOT start while restricted settings were denied, so the second command matters"
+  adb shell appops set "$PKG" ACCESS_RESTRICTED_SETTINGS allow
+  nav_switch 0 > /dev/null
+  nav_switch 1 > /dev/null
+  sleep 2
+fi
+adb shell appops set "$PKG" ACCESS_RESTRICTED_SETTINGS allow 2>&1 | tr -d '\r'
+expect "screen control is on" "true" "$(flag nav)"
+echo "Android's list of services: $(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
+curl -s --max-time 15 "$BASE/?t=$TOKEN" > "$OUT/page-nav-on.html"
+expect "the page shows it is on" 'Status: <b class="ok">On</b>' "$(cat "$OUT/page-nav-on.html")"
+expect "the page offers to turn it off" "Turn off screen control" "$(cat "$OUT/page-nav-on.html")"
+
+note "Screen control: it will not press behind its own screen"
+result=$(act press '{"buttons":["down"]}')
+echo "$result"
+expect "pressing with TV Dive's screen open is refused" "TV Dive's own screen is open" "$result"
+expect "a made-up button is refused" 'there is no "menu" button' "$(act press '{"buttons":["menu"]}')"
+
+note "Screen control: look at the home screen"
+adb shell input keyevent KEYCODE_HOME
+sleep 4
+front
+expect "TV Dive's screen is closed" "false" "$(flag screen_open)"
+looked=$(act look '{}')
+echo "$looked"
+expect "looking names the app on screen" "App on screen:" "$looked"
+saw 30-saw-home
+shot 30-home-as-adb-sees-it
+
+note "Screen control: press buttons on the home screen"
+first=$(highlight "$looked")
+pressed=$(act press '{"buttons":["down"]}')
+echo "$pressed"
+expect "pressing down is accepted" "Pressed: down." "$pressed"
+saw 31-saw-after-down
+second=$(highlight "$pressed")
+pressed=$(act press '{"buttons":["right","right"]}')
+echo "$pressed" | head -12
+expect "pressing right twice is accepted" "Pressed: right, right." "$pressed"
+saw 32-saw-after-right
+third=$(highlight "$pressed")
+echo "highlight at first:  $first"
+echo "highlight after down: $second"
+echo "highlight after right: $third"
+if [ -z "$first$second$third" ]; then
+  echo "note: this home screen shares no labels, so the pictures above are the only evidence"
+elif [ "$first" != "$second" ] || [ "$second" != "$third" ]; then
+  echo "ok: the highlight moved when buttons were pressed"
+else
+  bad "the highlight did not move when buttons were pressed"
+fi
+pressed=$(act press '{"buttons":["ok"]}')
+echo "$pressed" | head -8
+sleep 2
+saw 33-saw-after-ok
+front
+pressed=$(act press '{"buttons":["back"]}')
+expect "pressing back is accepted" "Pressed: back." "$pressed"
+adb shell input keyevent KEYCODE_HOME
+sleep 3
+
+note "Screen control: places where it never presses"
+echo "open Settings -> $(act open_app '{"app":"Settings"}')"
+sleep 5
+front
+result=$(act press '{"buttons":["down","ok"]}')
+echo "$result" | head -6
+expect "pressing in Settings is refused" "does not press buttons in Settings" "$result"
+saw 34-saw-settings
+expect "the phone status knows Settings is in front" "settings" "$(field nav_front)"
+result=$(act press '{"buttons":["back"]}')
+echo "$result" | head -3
+expect "back still works there" "Pressed: back." "$result"
+sleep 2
+front
+adb shell input keyevent KEYCODE_HOME
+sleep 3
+
+note "Screen control: a typed command with no TV Dive screen open (made-up Claude key)"
+say "Abdullah ki profile pe jao"
+sleep 1
+shot 35-small-panel-thinking
+sleep 3
+shot 36-small-panel-problem
+panel=$(field nav_panel)
+echo "the small panel says: $panel"
+expect "the small panel reports the problem" "Problem" "$panel"
+expect "TV Dive's own screen stayed closed" "false" "$(flag screen_open)"
+expect "stop answers" "303" "$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST "$BASE/stop?t=$TOKEN")"
+sleep 1
+panel=$(field nav_panel)
+if [ -z "$panel" ]; then echo "ok: stop clears the small panel"; else bad "the small panel still shows \"$panel\" after stop"; fi
+
+note "Screen control: a command from TV Dive's own screen is handed over"
+open_app 3
+say "YouTube kholo"
+sleep 5
+shot 37-handed-over
+expect "TV Dive's own screen closed" "false" "$(flag screen_open)"
+expect "the small panel took over" "Problem" "$(field nav_panel)"
+sleep 8
+
+note "Screen control: it comes back after the app is stopped"
+adb shell am force-stop "$PKG"
+sleep 2
+echo "Android's list after a forced stop: $(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
+open_app 5
+expect "screen control is on again" "true" "$(flag nav)"
+
+note "Screen control: off and on again from the phone"
+expect "turning it off answers" "303" "$(nav_switch 0)"
+expect "it is off" "false" "$(flag nav)"
+expect "turning it on answers" "303" "$(nav_switch 1)"
+expect "it is on" "true" "$(flag nav)"
+adb shell input keyevent KEYCODE_BACK
+sleep 2
+
 if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
   note "With the real Claude key: typed commands"
   open_app 3
   curl -s --max-time 90 -o /dev/null --data-urlencode "claude_key=$ANTHROPIC_API_KEY" \
     ${SONIOX_API_KEY:+--data-urlencode "soniox_key=$SONIOX_API_KEY"} "$BASE/save?t=$TOKEN"
   curl -s "$BASE/?t=$TOKEN" | grep -o '<div class="msg">[^<]*' | sed 's/<div class="msg">//'
-  n=20
-  for command in "aaj kya din hai?" "آواز تھوڑی کم کرو" "Settings kholo"; do
+  n=40
+  for command in "aaj kya din hai?" "آواز تھوڑی کم کرو" "screen pe kya hai?" "neeche jao" "Settings kholo"; do
+    adb shell input keyevent KEYCODE_HOME
+    sleep 2
     open_app 3
     say "$command"
-    sleep 9
+    sleep 14
     shot "$n-real-key"
-    echo "\"$command\" -> state $(state)"
+    echo "\"$command\" -> small panel: $(field nav_panel)"
     n=$((n + 1))
+    sleep 4
   done
 else
   note "No real Claude key in this run, so commands were only checked with a made-up key"
@@ -188,6 +352,7 @@ open_app 2
 curl -s --max-time 10 "$BASE/log?t=$TOKEN" > "$OUT/app-log.txt"
 cat "$OUT/app-log.txt"
 
+if [ "${NEWEST:-true}" = "true" ]; then
 note "Update itself from the newest release"
 # The build job has already published this run's release build, signed with the same key as this debug build.
 updated() { adb shell dumpsys package "$PKG" | grep -m1 lastUpdateTime | tr -d '\r '; }
@@ -228,6 +393,10 @@ after_update=$(status)
 echo "status after the update: $after_update"
 expect "the app runs after the update" '"screen_open":true' "$after_update"
 expect "the keys survived the update" '"claude_key":true' "$after_update"
+expect "screen control survived the update" '"nav":true' "$after_update"
+else
+note "This is a trial build, so the newest release is older than it. Skipping the update check."
+fi
 adb shell am force-stop "$PKG"
 
 note "Crash check"
