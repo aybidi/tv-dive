@@ -301,7 +301,8 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
         flash = when {
             !on -> "Screen control is off."
             NavService.instance != null -> "Screen control is on."
-            else -> "Android accepted the setting, but screen control has not started yet. Reload this page in a moment."
+            NavSetup.heldBack(app) -> "Android took the setting but is still holding TV Dive back. Run the last command in the list below, then tap Turn on again."
+            else -> "Android took the setting, but screen control has not started yet. Reload this page in a moment."
         }
     }
 
@@ -319,6 +320,7 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
         .put("sdk", Build.VERSION.SDK_INT)
         .put("nav", NavService.instance != null)
         .put("nav_can_switch", NavSetup.canSwitch(app))
+        .put("nav_held_back", NavSetup.heldBack(app))
         .put("nav_front", NavService.instance?.frontPackage() ?: "")
         .put("nav_panel", NavService.instance?.panelText ?: "")
         .put("busy", app.agent.busy)
@@ -436,12 +438,18 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
             }
             return
         }
+        val ip = Net.localIp() ?: "BOX-ADDRESS"
+        if (NavSetup.canSwitch(app) && NavSetup.heldBack(app)) {
+            // The first command has been run, the second has not.
+            sb.append("<p class=\"note\">Almost there. One more command from the computer is needed, then reload this page:</p>")
+            sb.append("<pre>").append(esc(NavSetup.UNRESTRICT_COMMAND)).append("</pre>")
+            return
+        }
         if (NavSetup.canSwitch(app)) {
             sb.append("<form method=\"post\" action=\"/nav?t=").append(token).append("\"><input type=\"hidden\" name=\"on\" value=\"1\">")
             sb.append("<button type=\"submit\">Turn on screen control</button></form>")
             return
         }
-        val ip = Net.localIp() ?: "BOX-ADDRESS"
         sb.append("<p class=\"note\">It needs a one-time step from a computer on the same Wi-Fi.</p>")
         sb.append("<ol class=\"note\">")
         sb.append("<li>On the TV: Settings, System, About. Go down to <b>Android TV OS build</b> and press OK 7 times.</li>")

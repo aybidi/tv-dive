@@ -40,7 +40,7 @@ saw() {
   size=$(stat -c %s "$file")
   if [ "$magic" = "ffd8ff" ] && [ "$size" -gt 6000 ]; then echo "ok: picture $1 is a JPEG of $size bytes"; else bad "picture $1 looks wrong ($magic, $size bytes)"; fi
 }
-highlight() { echo "$1" | grep -m1 'HIGHLIGHT' | tr -d '\r'; }
+highlight() { echo "$1" | grep -m1 '^- HIGHLIGHT' | tr -d '\r'; }
 
 note "Device"
 adb wait-for-device
@@ -201,19 +201,27 @@ expect "TV Dive may now switch it on" "true" "$(flag nav_can_switch)"
 # A real box holds back apps installed from a file ("restricted settings"). Put the emulator in that state first.
 adb shell appops set "$PKG" ACCESS_RESTRICTED_SETTINGS deny 2>&1 | tr -d '\r'
 echo "restricted settings: $(adb shell appops get "$PKG" ACCESS_RESTRICTED_SETTINGS 2>&1 | tr -d '\r')"
-expect "turning it on answers" "303" "$(nav_switch 1)"
+expect "TV Dive notices that it is held back" "true" "$(flag nav_held_back)"
+curl -s --max-time 15 "$BASE/?t=$TOKEN" > "$OUT/page-nav-held-back.html"
+expect "the page asks for the one command that is left" "One more command" "$(cat "$OUT/page-nav-held-back.html")"
+expect "and shows it" "adb shell appops set dev.tvdive ACCESS_RESTRICTED_SETTINGS allow" "$(cat "$OUT/page-nav-held-back.html")"
+if grep -q "Turn on screen control" "$OUT/page-nav-held-back.html"; then bad "the page offers Turn on while Android holds TV Dive back"; else echo "ok: no Turn on button yet"; fi
+expect "turning it on anyway answers" "303" "$(nav_switch 1)"
 echo "page says: $(page_message)"
 sleep 2
 if [ "$(flag nav)" = "true" ]; then
-  echo "note: screen control started even while restricted settings were denied"
+  echo "note: on this Android, screen control started even while it was held back"
 else
-  echo "note: screen control did NOT start while restricted settings were denied, so the second command matters"
-  adb shell appops set "$PKG" ACCESS_RESTRICTED_SETTINGS allow
-  nav_switch 0 > /dev/null
-  nav_switch 1 > /dev/null
-  sleep 2
+  echo "ok: Android did not start screen control while TV Dive was held back, which is why the second command is needed"
 fi
+nav_switch 0 > /dev/null
+
+# The second command.
 adb shell appops set "$PKG" ACCESS_RESTRICTED_SETTINGS allow 2>&1 | tr -d '\r'
+expect "TV Dive notices that it is no longer held back" "false" "$(flag nav_held_back)"
+expect "the page now offers Turn on" "Turn on screen control" "$(curl -s --max-time 15 "$BASE/?t=$TOKEN")"
+expect "turning it on answers" "303" "$(nav_switch 1)"
+expect "the page says it is on" "Screen control is on" "$(page_message)"
 expect "screen control is on" "true" "$(flag nav)"
 echo "Android's list of services: $(adb shell settings get secure enabled_accessibility_services | tr -d '\r')"
 curl -s --max-time 15 "$BASE/?t=$TOKEN" > "$OUT/page-nav-on.html"
@@ -252,12 +260,12 @@ third=$(highlight "$pressed")
 echo "highlight at first:  $first"
 echo "highlight after down: $second"
 echo "highlight after right: $third"
-if [ -z "$first$second$third" ]; then
-  echo "note: this home screen shares no labels, so the pictures above are the only evidence"
-elif [ "$first" != "$second" ] || [ "$second" != "$third" ]; then
-  echo "ok: the highlight moved when buttons were pressed"
+if [ -z "$first" ] || [ -z "$second" ] || [ -z "$third" ]; then
+  bad "the home screen's highlight could not be read"
+elif [ "$first" != "$second" ] && [ "$second" != "$third" ] && [ "$first" != "$third" ]; then
+  echo "ok: the highlight moved with every press, and what TV Dive read kept up with it"
 else
-  bad "the highlight did not move when buttons were pressed"
+  bad "what TV Dive read about the highlight did not keep up with the presses"
 fi
 pressed=$(act press '{"buttons":["ok"]}')
 echo "$pressed" | head -8

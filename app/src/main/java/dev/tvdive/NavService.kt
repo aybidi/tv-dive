@@ -2,6 +2,7 @@ package dev.tvdive
 
 import android.accessibilityservice.AccessibilityService
 import android.annotation.TargetApi
+import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
@@ -144,6 +146,22 @@ object NavSetup {
 
     private fun isListed(ctx: Context, list: List<String>): Boolean =
         list.any { ComponentName.unflattenFromString(it) == component(ctx) }
+
+    /**
+     * True while Android is holding TV Dive back because it was installed from a file ("restricted settings").
+     * In that state Android accepts the setting but never starts screen control. The second command lifts it.
+     */
+    fun heldBack(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        return try {
+            val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = ops.unsafeCheckOpNoThrow("android:access_restricted_settings", Process.myUid(), ctx.packageName)
+            mode != AppOpsManager.MODE_ALLOWED && mode != AppOpsManager.MODE_DEFAULT
+        } catch (e: Exception) {
+            // This Android does not know the setting, so nothing is held back.
+            false
+        }
+    }
 
     /** Returns null when it worked, or a short reason when it did not. */
     fun turnOn(ctx: Context): String? {
@@ -355,14 +373,36 @@ class NavService : AccessibilityService() {
 
     // ---- Reading ----
 
+    /**
+     * Android keeps its own copy of what apps show, and for a moment after a button press that copy
+     * still says the old thing. Everything read here decides what gets pressed next, so the copy is
+     * thrown away first and the app is asked again.
+     */
     private fun root(): AccessibilityNodeInfo? = try {
-        rootInActiveWindow
+        if (Build.VERSION.SDK_INT >= 33) clearCache()
+        fresh(rootInActiveWindow)
+    } catch (e: Exception) {
+        null
+    }
+
+    /** Before Android 13 the copy cannot be thrown away as a whole, so each item is asked for again by itself. */
+    private fun fresh(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null || Build.VERSION.SDK_INT >= 33) return node
+        return try {
+            if (node.refresh()) node else null
+        } catch (e: Exception) {
+            node
+        }
+    }
+
+    private fun child(node: AccessibilityNodeInfo, index: Int): AccessibilityNodeInfo? = try {
+        fresh(node.getChild(index))
     } catch (e: Exception) {
         null
     }
 
     private fun highlighted(): AccessibilityNodeInfo? = try {
-        root()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        fresh(root()?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))
     } catch (e: Exception) {
         null
     }
@@ -386,12 +426,7 @@ class NavService : AccessibilityService() {
             seen++
             if (node.isPassword) return true
             for (i in 0 until node.childCount) {
-                val child = try {
-                    node.getChild(i)
-                } catch (e: Exception) {
-                    null
-                }
-                if (walk(child, depth + 1)) return true
+                if (walk(child(node, i), depth + 1)) return true
             }
             return false
         }
@@ -423,14 +458,7 @@ class NavService : AccessibilityService() {
             if (highlighted && label.isEmpty()) label = innerLabels(node, 3).joinToString(" / ")
             if (label.isNotEmpty() || highlighted) out.add(NavOutline.Item(label, highlighted))
         }
-        for (i in 0 until node.childCount) {
-            val child = try {
-                node.getChild(i)
-            } catch (e: Exception) {
-                null
-            }
-            collect(child, out, depth + 1)
-        }
+        for (i in 0 until node.childCount) collect(child(node, i), out, depth + 1)
     }
 
     private fun ownLabel(node: AccessibilityNodeInfo): String {
@@ -443,14 +471,10 @@ class NavService : AccessibilityService() {
         fun walk(current: AccessibilityNodeInfo?, depth: Int) {
             if (current == null || depth > 6 || found.size >= limit) return
             for (i in 0 until current.childCount) {
-                val child = try {
-                    current.getChild(i)
-                } catch (e: Exception) {
-                    null
-                } ?: continue
-                val label = ownLabel(child)
+                val inner = child(current, i) ?: continue
+                val label = ownLabel(inner)
                 if (label.isNotEmpty() && found.size < limit) found.add(label)
-                walk(child, depth + 1)
+                walk(inner, depth + 1)
             }
         }
         walk(node, 0)
