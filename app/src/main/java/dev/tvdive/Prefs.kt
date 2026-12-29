@@ -11,8 +11,16 @@ class Prefs(ctx: Context) {
     var claudeKey: String
         get() = sp.getString("claude_key", "") ?: ""
         set(v) {
-            sp.edit().putString("claude_key", v.trim()).apply()
+            val key = v.trim()
+            val edit = sp.edit().putString("claude_key", key)
+            // Keys can be made to expire. Knowing when this one was put in tells whether an old one was replaced.
+            if (key != claudeKey) edit.putLong("claude_key_set_at", System.currentTimeMillis())
+            edit.apply()
         }
+
+    /** When the Claude key was last changed on this box, or 0 when that was before this was kept track of. */
+    val claudeKeySetAt: Long
+        get() = sp.getLong("claude_key_set_at", 0L)
 
     var sonioxKey: String
         get() = sp.getString("soniox_key", "") ?: ""

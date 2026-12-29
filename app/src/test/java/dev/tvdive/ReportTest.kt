@@ -160,6 +160,7 @@ class ReportTest {
     fun aCheckInCarriesCountsAndTheStateOfTheBoxButNoWords() {
         val checkin = Checkin(
             timeMs = evening, claude = "ok", soniox = "Soniox problem: the key was refused",
+            claudeKeySetMs = evening - 30 * 3600000L,
             autoUpdate = true, canInstall = false, updateNote = "Updated from version 0.2.18 to 0.2.19.",
             previousVersion = "0.2.18", updatedAtMs = evening - 3600000L,
             commands = 14, problems = 2, stopped = 1, notes = 1, dropped = 0,
@@ -170,6 +171,7 @@ class ReportTest {
         assertEquals("2026-12-30", json.getString("day"))
         assertEquals("ok", json.getString("claude"))
         assertTrue(json.getString("soniox").contains("refused"))
+        assertEquals("2026-12-29", json.getString("claude_key_set"))
         assertTrue(json.getBoolean("auto_update"))
         assertFalse(json.getBoolean("can_install_updates"))
         assertEquals("0.2.18", json.getString("previous_version"))
@@ -188,9 +190,10 @@ class ReportTest {
 
     @Test
     fun aBoxThatWasNeverUsedOrUpdatedSaysSoPlainly() {
-        val checkin = Checkin(evening, "ok", "ok", true, true, "", "", 0L, 0, 0, 0, 0, 0, 0L, 0, 2)
+        val checkin = Checkin(evening, "ok", "ok", 0L, true, true, "", "", 0L, 0, 0, 0, 0, 0, 0L, 0, 2)
         val json = ReportFormat.checkinJson(checkin, box, newYork, secrets)
         assertEquals("", json.getString("last_use"))
+        assertEquals("", json.getString("claude_key_set"))
         assertFalse(json.has("previous_version"))
         assertFalse(json.has("update_note"))
     }

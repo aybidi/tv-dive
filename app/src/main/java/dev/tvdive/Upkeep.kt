@@ -198,6 +198,7 @@ class Upkeep(private val app: App) {
             timeMs = now,
             claude = claude,
             soniox = soniox,
+            claudeKeySetMs = prefs.claudeKeySetAt,
             autoUpdate = prefs.autoUpdate,
             canInstall = Updater.mayInstall(app),
             updateNote = prefs.updateNote,

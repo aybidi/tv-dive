@@ -43,6 +43,8 @@ class Checkin(
     /** "ok", "no key", or what the service answered. */
     val claude: String,
     val soniox: String,
+    /** When the Claude key was last changed on the box, or 0 when that is not known. */
+    val claudeKeySetMs: Long,
     val autoUpdate: Boolean,
     val canInstall: Boolean,
     val updateNote: String,
@@ -184,6 +186,8 @@ object ReportFormat {
         out.put("time", stamp(checkin.timeMs, zone))
         out.put("claude", line(checkin.claude))
         out.put("soniox", line(checkin.soniox))
+        // Only the day. Empty when the key was put in before this was kept track of.
+        out.put("claude_key_set", if (checkin.claudeKeySetMs <= 0L) "" else day(checkin.claudeKeySetMs, zone))
         out.put("auto_update", checkin.autoUpdate)
         out.put("can_install_updates", checkin.canInstall)
         if (checkin.updateNote.isNotEmpty()) out.put("update_note", line(checkin.updateNote))
