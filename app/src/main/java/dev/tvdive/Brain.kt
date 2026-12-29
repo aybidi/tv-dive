@@ -33,10 +33,12 @@ object BrainProtocol {
             You are TV Dive, the voice control for a Google TV box plugged into the user's TV at home.
             The user pressed a button on the remote and spoke. You receive a machine transcript of what they said. They speak Urdu, English, or a mix of both, so the transcript may be in Urdu script, in Roman Urdu or in English, and it may contain recognition mistakes. Work out what they most likely meant.
 
-            What to do:
-            - If they want something done on the TV, call the right tool and write no text. You may call several tools when the request has several parts, in the order they should happen.
-            - If they ask a question or want to know something, call no tool. Answer in plain text, in at most three short sentences, in the language they used. Write Urdu in Urdu script. No markdown, no lists.
-            - If you cannot tell what they want, say so in one short sentence and suggest how to say it.
+            How to reply:
+            - Reply only by calling tools. Never write text outside a tool call, and never explain your reasoning. Anything outside a tool call is thrown away.
+            - If they want something done on the TV, call the right tool. You may call several tools when the request has several parts, in the order they should happen.
+            - If they ask a question or want to know something, call say with the answer: at most three short sentences, in the language they used. Write Urdu in Urdu script. No markdown, no lists.
+            - If these tools cannot do what they asked (for example choosing a profile, or moving around inside an app), call say and tell them so in one short sentence. You cannot see the screen.
+            - If you cannot tell what they want, call say with one short sentence that suggests how to say it.
 
             Choosing a tool:
             - "Play ..." with no app named: use play_youtube. That covers songs, naats, recitations, dramas, talk shows, news, cricket highlights and so on. For a TV channel, or anything they want to watch live, set live to true.
@@ -129,8 +131,20 @@ object BrainProtocol {
             )
         )
         tools.put(tool("go_home", "Go to the TV's home screen.", JSONObject(), emptyList()))
+        tools.put(
+            tool(
+                SAY,
+                "Show a short message on the TV for the user to read. This is the only way to talk to the user: " +
+                    "use it to answer a question, or to say briefly that something cannot be done.",
+                JSONObject().put("text", string("The words to show. At most three short sentences, in the user's language.")),
+                listOf("text")
+            )
+        )
         return tools
     }
+
+    /** The tool Claude uses to put words on the screen. Its text is shown, never run as an action. */
+    const val SAY = "say"
 
     private fun string(description: String): JSONObject =
         JSONObject().put("type", "string").put("description", description)
@@ -159,6 +173,8 @@ object BrainProtocol {
         if (withExtras) {
             if (haiku) {
                 body.put("thinking", JSONObject().put("type", "disabled"))
+                // With thinking off, the reply can be forced to be tool calls only, so no stray text reaches the TV.
+                body.put("tool_choice", JSONObject().put("type", "any"))
             } else {
                 body.put("output_config", JSONObject().put("effort", "low"))
             }
@@ -174,18 +190,33 @@ object BrainProtocol {
         }
         val content = root.optJSONArray("content") ?: JSONArray()
         val calls = ArrayList<ToolCall>()
-        val text = StringBuilder()
+        val said = ArrayList<String>()
+        val loose = StringBuilder()
         for (i in 0 until content.length()) {
             val block = content.optJSONObject(i) ?: continue
             when (block.optString("type", "")) {
-                "text" -> text.append(block.optString("text", ""))
+                "text" -> loose.append(block.optString("text", ""))
                 "tool_use" -> {
                     val name = block.optString("name", "")
-                    if (name.isNotEmpty()) calls.add(ToolCall(name, block.optJSONObject("input") ?: JSONObject()))
+                    val input = block.optJSONObject("input") ?: JSONObject()
+                    if (name == SAY) {
+                        val words = input.optString("text", "").trim()
+                        if (words.isNotEmpty()) said.add(words)
+                    } else if (name.isNotEmpty()) {
+                        calls.add(ToolCall(name, input))
+                    }
                 }
             }
         }
-        return BrainResult(calls, text.toString().trim())
+        // Words meant for the screen come through the say tool. Text outside tool calls is usually the
+        // model thinking aloud, so it is only used when there is nothing else, and then only its last paragraph.
+        val text = if (said.isNotEmpty()) said.joinToString(" ") else lastParagraph(loose.toString())
+        return BrainResult(calls, text)
+    }
+
+    fun lastParagraph(text: String): String {
+        val paragraphs = text.trim().split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() }
+        return paragraphs.lastOrNull() ?: ""
     }
 
     /*

@@ -13,6 +13,7 @@ class BrainTest {
         assertEquals("claude-haiku-5-5", body.getString("model"))
         assertEquals("system text", body.getString("system"))
         assertEquals("disabled", body.getJSONObject("thinking").getString("type"))
+        assertEquals("any", body.getJSONObject("tool_choice").getString("type"))
         assertFalse(body.has("output_config"))
         assertFalse(body.has("temperature"))
         assertTrue(body.getInt("max_tokens") > 0)
@@ -27,6 +28,7 @@ class BrainTest {
         val body = BrainProtocol.requestBody("claude-sonnet-5-6", "s", "pause", true)
         assertEquals("low", body.getJSONObject("output_config").getString("effort"))
         assertFalse(body.has("thinking"))
+        assertFalse(body.has("tool_choice"))
     }
 
     @Test
@@ -35,6 +37,7 @@ class BrainTest {
             val body = BrainProtocol.requestBody(model, "s", "pause", false)
             assertFalse(body.has("thinking"))
             assertFalse(body.has("output_config"))
+            assertFalse(body.has("tool_choice"))
         }
     }
 
@@ -55,7 +58,7 @@ class BrainTest {
             }
         }
         assertEquals(
-            listOf("open_app", "play_youtube", "search_youtube", "find_title", "media", "volume", "go_home"),
+            listOf("open_app", "play_youtube", "search_youtube", "find_title", "media", "volume", "go_home", "say"),
             names
         )
     }
@@ -88,6 +91,43 @@ class BrainTest {
         val result = BrainProtocol.parseResponse(json)
         assertEquals(0, result.calls.size)
         assertEquals("آج پیر ہے۔", result.text)
+    }
+
+    @Test
+    fun wordsForTheScreenComeFromTheSayTool() {
+        // What really happened on the TV: the model reasoned in English, then answered in Urdu.
+        val json = """
+            {"content":[
+               {"type":"text","text":"The user says \"go to Abdullah's profile.\" There is no tool for switching profiles. I should answer in Urdu."},
+               {"type":"tool_use","id":"t1","name":"say","input":{"text":"میں پروفائل تبدیل نہیں کر سکتا۔"}}
+             ],"stop_reason":"tool_use"}
+        """.trimIndent()
+        val result = BrainProtocol.parseResponse(json)
+        assertEquals(0, result.calls.size)
+        assertEquals("میں پروفائل تبدیل نہیں کر سکتا۔", result.text)
+    }
+
+    @Test
+    fun looseTextIsCutDownToItsLastParagraph() {
+        val json = """{"content":[{"type":"text","text":"The user wants the day. I should answer in Urdu.\n\nآج منگل ہے۔"}]}"""
+        val result = BrainProtocol.parseResponse(json)
+        assertEquals(0, result.calls.size)
+        assertEquals("آج منگل ہے۔", result.text)
+        assertEquals("one line", BrainProtocol.lastParagraph("one line"))
+        assertEquals("", BrainProtocol.lastParagraph("  \n "))
+    }
+
+    @Test
+    fun actionsWinOverWords() {
+        val json = """
+            {"content":[
+               {"type":"tool_use","id":"t1","name":"open_app","input":{"app":"YouTube"}},
+               {"type":"tool_use","id":"t2","name":"say","input":{"text":"Opening YouTube"}}
+             ]}
+        """.trimIndent()
+        val result = BrainProtocol.parseResponse(json)
+        assertEquals(1, result.calls.size)
+        assertEquals("open_app", result.calls[0].name)
     }
 
     @Test
