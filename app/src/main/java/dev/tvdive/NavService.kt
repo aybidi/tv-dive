@@ -2,7 +2,6 @@ package dev.tvdive
 
 import android.accessibilityservice.AccessibilityService
 import android.annotation.TargetApi
-import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -14,7 +13,6 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextUtils
@@ -71,16 +69,34 @@ object Blocked {
         RegexOption.IGNORE_CASE
     )
 
-    /** A price, such as $3.99, Rs 250 or 4.99 USD. */
-    private val PRICE = Regex(
+    /** An amount of money, such as $3.99, Rs 250 or 4.99 USD. */
+    private val MONEY = Regex(
         "([$£€₹]\\s?\\d)|(\\b(rs\\.?|pkr|usd|cad|gbp|eur)\\s?\\d)|(\\d\\s?(usd|pkr|cad|gbp|eur)\\b)",
         RegexOption.IGNORE_CASE
     )
 
-    /** True when the words on the highlighted item say that pressing OK would spend money or change an account. */
+    /** An amount with cents, the way a price is written: 3.99 but not 1,000,000. */
+    private val CENTS = Regex("\\d[.,]\\d{2}(?!\\d)")
+
+    private const val BUTTON_WORDS = 5
+    private const val PRICE_TAG_LENGTH = 24
+
+    /**
+     * True when the words on the highlighted item say that pressing OK would spend money or change an account.
+     *
+     * A highlighted item often carries several pieces of text, joined here with " / ". Each piece is judged
+     * by itself, and only short pieces count, because a button says "Buy" or "Rent $3.99" while a video
+     * title such as "Don't buy this phone before watching" is just a title.
+     */
     fun riskyLabel(label: String): Boolean {
-        if (label.isBlank()) return false
-        return RISKY_WORDS.containsMatchIn(label) || PRICE.containsMatchIn(label)
+        for (piece in label.split(" / ")) {
+            val text = piece.trim()
+            if (text.isEmpty()) continue
+            val words = text.split(Regex("\\s+")).size
+            if (words <= BUTTON_WORDS && RISKY_WORDS.containsMatchIn(text)) return true
+            if (MONEY.containsMatchIn(text) && (text.length <= PRICE_TAG_LENGTH || CENTS.containsMatchIn(text))) return true
+        }
+        return false
     }
 }
 
@@ -146,22 +162,6 @@ object NavSetup {
 
     private fun isListed(ctx: Context, list: List<String>): Boolean =
         list.any { ComponentName.unflattenFromString(it) == component(ctx) }
-
-    /**
-     * True while Android is holding TV Dive back because it was installed from a file ("restricted settings").
-     * In that state Android accepts the setting but never starts screen control. The second command lifts it.
-     */
-    fun heldBack(ctx: Context): Boolean {
-        if (Build.VERSION.SDK_INT < 33) return false
-        return try {
-            val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-            val mode = ops.unsafeCheckOpNoThrow("android:access_restricted_settings", Process.myUid(), ctx.packageName)
-            mode != AppOpsManager.MODE_ALLOWED && mode != AppOpsManager.MODE_DEFAULT
-        } catch (e: Exception) {
-            // This Android does not know the setting, so nothing is held back.
-            false
-        }
-    }
 
     /** Returns null when it worked, or a short reason when it did not. */
     fun turnOn(ctx: Context): String? {

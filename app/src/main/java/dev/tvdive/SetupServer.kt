@@ -298,11 +298,14 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
             if ((NavService.instance != null) == on) break
             Thread.sleep(100)
         }
+        val started = NavService.instance != null
+        // Android 13 and newer take the setting from an app that was installed from a file, and then quietly
+        // do not start the service. TV Dive cannot see that state, only that nothing started.
+        prefs.navStuck = on && !started
         flash = when {
             !on -> "Screen control is off."
-            NavService.instance != null -> "Screen control is on."
-            NavSetup.heldBack(app) -> "Android took the setting but is still holding TV Dive back. Run the last command in the list below, then tap Turn on again."
-            else -> "Android took the setting, but screen control has not started yet. Reload this page in a moment."
+            started -> "Screen control is on."
+            else -> "Android took the setting but did not start screen control. See the note under Screen control."
         }
     }
 
@@ -320,7 +323,6 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
         .put("sdk", Build.VERSION.SDK_INT)
         .put("nav", NavService.instance != null)
         .put("nav_can_switch", NavSetup.canSwitch(app))
-        .put("nav_held_back", NavSetup.heldBack(app))
         .put("nav_front", NavService.instance?.frontPackage() ?: "")
         .put("nav_panel", NavService.instance?.panelText ?: "")
         .put("busy", app.agent.busy)
@@ -439,13 +441,13 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
             return
         }
         val ip = Net.localIp() ?: "BOX-ADDRESS"
-        if (NavSetup.canSwitch(app) && NavSetup.heldBack(app)) {
-            // The first command has been run, the second has not.
-            sb.append("<p class=\"note\">Almost there. One more command from the computer is needed, then reload this page:</p>")
-            sb.append("<pre>").append(esc(NavSetup.UNRESTRICT_COMMAND)).append("</pre>")
-            return
-        }
         if (NavSetup.canSwitch(app)) {
+            if (prefs.navStuck) {
+                // The first command has been run. The second one most likely has not.
+                sb.append("<p class=\"note no\">Android took the setting but did not start screen control. That happens when this ")
+                sb.append("command has not been run from the computer yet. Run it, then tap Turn on again:</p>")
+                sb.append("<pre>").append(esc(NavSetup.UNRESTRICT_COMMAND)).append("</pre>")
+            }
             sb.append("<form method=\"post\" action=\"/nav?t=").append(token).append("\"><input type=\"hidden\" name=\"on\" value=\"1\">")
             sb.append("<button type=\"submit\">Turn on screen control</button></form>")
             return

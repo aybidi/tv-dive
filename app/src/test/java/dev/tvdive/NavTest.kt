@@ -60,7 +60,10 @@ class NavTest {
             "Watch for Rs 250",
             "PKR 500",
             "4.99 USD",
-            "Episode 4 / Rent"
+            "\$3.99",
+            "Episode 4 / Rent",
+            "Stranger Things Season 1 / \$19.99",
+            "Subscribe for \$7.99/month"
         )
         for (label in risky) assertTrue(label, Blocked.riskyLabel(label))
     }
@@ -80,6 +83,12 @@ class NavTest {
             "Search",
             "Season 2",
             "Pause",
+            // Titles that only mention money or shopping are not buttons.
+            "50 YouTube Legends Fight For \$1,000,000",
+            "Best Rug Art Wins \$1,000!",
+            "Don't buy this phone before watching the full review",
+            "I tried to rent a castle for a whole day / 18:02",
+            "How I Ate Food From Every Decade / 29:21",
             "",
             "   "
         )

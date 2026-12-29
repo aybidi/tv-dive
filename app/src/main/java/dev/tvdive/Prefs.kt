@@ -74,6 +74,13 @@ class Prefs(ctx: Context) {
             sp.edit().putBoolean("nav_wanted", v).apply()
         }
 
+    /** True after Android took the setting but did not start screen control. The phone page then says what to do. */
+    var navStuck: Boolean
+        get() = sp.getBoolean("nav_stuck", false)
+        set(v) {
+            sp.edit().putBoolean("nav_stuck", v).apply()
+        }
+
     /** Random secret in the setup link, so only someone who can see the TV screen can open the phone page. */
     val token: String
         @Synchronized get() {
