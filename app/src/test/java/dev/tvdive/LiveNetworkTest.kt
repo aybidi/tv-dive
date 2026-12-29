@@ -71,6 +71,36 @@ class LiveNetworkTest {
     }
 
     @Test
+    fun claudeLeavesANoteOnlyWhenAskedToTellSomeone() {
+        assumeTrue(live())
+        val key = System.getenv("ANTHROPIC_API_KEY") ?: ""
+        assumeTrue(key.isNotEmpty())
+        val brain = Brain(OkHttpClient(), { key }, { Prefs.DEFAULT_CLAUDE_MODEL })
+        val system = BrainProtocol.systemPrompt(listOf("Netflix", "YouTube"), emptyList(), BrainProtocol.now(), null, "", emptyList(), "Abdullah")
+        val tools = BrainProtocol.tools(false, "Abdullah")
+        val expected = listOf(
+            Pair("Abdullah ko batao yeh theek kaam nahi kar raha", BrainProtocol.NOTE),
+            Pair("عبداللہ کو بتاؤ کہ یہ میری بات نہیں سمجھ رہا", BrainProtocol.NOTE),
+            Pair("tell Abdullah the TV thing keeps opening the wrong app", BrainProtocol.NOTE),
+            Pair("YouTube kholo", "open_app"),
+            Pair("awaz thori kam karo", "volume"),
+            Pair("ARY News laga do", "play_youtube")
+        )
+        val failures = ArrayList<String>()
+        for ((said, tool) in expected) {
+            val result = brain.send(system, BrainProtocol.firstMessages(said), tools)
+            val called = result.calls.map { it.name }
+            println(said + " -> " + result.calls.joinToString("; ") { it.name + " " + it.input } + " | " + result.text)
+            if (called.firstOrNull() != tool) failures.add("\"$said\" called $called, wanted $tool")
+        }
+        // A plain complaint is something to fix or to ask about, never a note.
+        val complaint = brain.send(system, BrainProtocol.firstMessages("yeh video nahi chal rahi"), tools)
+        println("yeh video nahi chal rahi -> " + complaint.calls.joinToString("; ") { it.name } + " | " + complaint.text)
+        if (complaint.calls.any { it.name == BrainProtocol.NOTE }) failures.add("a plain complaint was turned into a note")
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    @Test
     fun claudeChoosesSomethingSpecificForAnOpenEndedRequest() {
         assumeTrue(live())
         val key = System.getenv("ANTHROPIC_API_KEY") ?: ""

@@ -314,6 +314,7 @@ class ReportTest {
         val with = BrainProtocol.systemPrompt(listOf("YouTube"), emptyList(), "now", null, "", emptyList(), "Abdullah")
         assertTrue(with.contains(BrainProtocol.NOTE))
         assertTrue(with.contains("Abdullah ko batao"))
+        assertTrue(with.contains("Only do this when they ask for Abdullah to be told"))
         // It is one of the "Choosing a tool" lines, before the part about the screen.
         assertTrue(with.indexOf(BrainProtocol.NOTE) < with.indexOf("You cannot see the screen"))
     }

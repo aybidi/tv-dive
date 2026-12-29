@@ -91,10 +91,13 @@ object BrainProtocol {
         )
         if (caretaker.isNotBlank()) {
             val name = caretaker.trim()
-            sb.append("\n- They say that you, the TV helper, are not working properly or did the wrong thing, or they ask you to tell ")
-            sb.append(name).append(" about a problem with the TV (\"").append(name).append(" ko batao ...\", \"yeh theek kaam nahi kar raha\"): ")
-            sb.append("call ").append(NOTE).append(". ").append(name).append(" looks after this TV helper for the family and reads the note later. ")
-            sb.append("Do not call say as well: the TV itself shows that the note was taken.")
+            sb.append("\n- They ask for ").append(name).append(" to be told that something about the TV or about you, the TV helper, ")
+            sb.append("is not working (\"").append(name).append(" ko batao ...\", \"").append(name)
+            sb.append(" ko bolo yeh theek kaam nahi kar raha\"): call ").append(NOTE).append(". ")
+            sb.append(name).append(" looks after this TV helper for the family and reads the note later. ")
+            sb.append("Do not call say as well: the TV itself shows that the note was taken. ")
+            sb.append("Only do this when they ask for ").append(name).append(" to be told. A plain complaint such as ")
+            sb.append("\"yeh nahi chal raha\" is a request to fix what is on the screen, not a note.")
         }
         if (frontApp == null) {
             sb.append("\n\nYou cannot see the screen or move around inside apps. If they ask for that (for example choosing a profile), say so.")
@@ -266,9 +269,9 @@ object BrainProtocol {
             tools.put(
                 tool(
                     NOTE,
-                    "Leave a note for $name, who looks after this TV helper for the family. Use it when the person at the TV says " +
-                        "the helper is not working properly or did the wrong thing, or asks you to tell $name about a problem with " +
-                        "the TV. The note is saved together with a picture of the screen. $name reads it later, not right away.",
+                    "Leave a note for $name, who looks after this TV helper for the family. Use it only when the person at the TV " +
+                        "asks for $name to be told that something about the TV or the helper is not working. " +
+                        "The note is saved together with a picture of the screen. $name reads it later, not right away.",
                     JSONObject().put(
                         "note",
                         string(
