@@ -200,6 +200,46 @@ class BrainTest {
     }
 
     @Test
+    fun theHouseholdNotesReachClaudeOnlyWhenThereAreSome() {
+        val without = BrainProtocol.systemPrompt(listOf("YouTube"), emptyList(), "now")
+        assertFalse(without.contains("What the people in this home like"))
+        // The rule for open-ended requests is always there.
+        assertTrue(without.contains("never search for those words themselves"))
+        assertTrue(without.contains("koi nayab kisam ki videos dekhao"))
+
+        val notes = "Abdullah: new travel destinations, new dishes to cook"
+        val with = BrainProtocol.systemPrompt(listOf("YouTube"), emptyList(), "now", null, notes)
+        assertTrue(with.contains("What the people in this home like"))
+        assertTrue(with.contains(notes))
+        assertTrue(with.contains("not a request"))
+
+        val long = BrainProtocol.systemPrompt(emptyList(), emptyList(), "now", null, "x".repeat(5000))
+        assertFalse(long.contains("x".repeat(Prefs.MAX_NOTES + 1)))
+        assertFalse(BrainProtocol.systemPrompt(emptyList(), emptyList(), "now", null, "   ").contains("What the people in this home like"))
+    }
+
+    @Test
+    fun whatWasWatchedLatelyIsKeptShortAndReachesClaude() {
+        var list = emptyList<String>()
+        for (i in 1..14) list = Picks.add(list, "query $i")
+        assertEquals(Picks.MAX, list.size)
+        assertEquals("query 5", list.first())
+        assertEquals("query 14", list.last())
+        // Asking again moves it to the end, and empty or multi-line input is tidied.
+        list = Picks.add(list, "QUERY 7")
+        assertEquals(Picks.MAX, list.size)
+        assertEquals("QUERY 7", list.last())
+        assertFalse(list.contains("query 7"))
+        assertEquals(list, Picks.add(list, "   "))
+        assertEquals("two lines", Picks.add(emptyList(), "two\nlines").single())
+
+        val prompt = BrainProtocol.systemPrompt(emptyList(), emptyList(), "now", null, "", listOf("hunza valley vlog", "chapli kabab recipe"))
+        assertTrue(prompt.contains("hunza valley vlog; chapli kabab recipe"))
+        assertTrue(prompt.contains("not on this list"))
+        assertFalse(BrainProtocol.systemPrompt(emptyList(), emptyList(), "now").contains("Searched for or played on this TV"))
+    }
+
+    @Test
     fun screenToolsOnlyExistWhenScreenControlIsOn() {
         fun names(tools: org.json.JSONArray): List<String> {
             val out = ArrayList<String>()

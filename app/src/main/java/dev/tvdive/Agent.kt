@@ -217,6 +217,14 @@ class BoxTools(private val app: App) : ToolRunner {
     @Volatile
     private var lastOpenedAt = 0L
 
+    @Volatile
+    private var stops = 0
+
+    /** Called when the user stops a command, so a run of button presses ends at once instead of playing out. */
+    fun stopPressing() {
+        stops++
+    }
+
     override fun continues(name: String): Boolean = name == BrainProtocol.LOOK || name == BrainProtocol.PRESS
 
     override fun describe(call: ToolCall): String = when (call.name) {
@@ -235,6 +243,9 @@ class BoxTools(private val app: App) : ToolRunner {
         else -> {
             val result = actions.run(call)
             if (result.opensSomething) lastOpenedAt = System.currentTimeMillis()
+            if (result.ok && (call.name == "search_youtube" || call.name == "play_youtube")) {
+                app.prefs.addPick(call.input.optString("query", ""))
+            }
             ToolOutcome((if (result.ok) "ok: " else "failed: ") + result.message, null, result)
         }
     }
@@ -277,7 +288,9 @@ class BoxTools(private val app: App) : ToolRunner {
             return ToolOutcome("failed: TV Dive's own screen is open, so there is no app behind it to press buttons in.")
         }
         val pressed = ArrayList<String>()
+        val stopsAtStart = stops
         for (button in buttons.take(MAX_BUTTONS)) {
+            if (stops != stopsAtStart) return ToolOutcome("failed: the user stopped this. Pressed before stopping: " + pressed.joinToString(", ") + ".")
             // Checked before every press, because the press before may have changed what is in front.
             val refusal = refusal(nav, button)
             if (refusal != null) {
@@ -360,6 +373,7 @@ class Agent(private val app: App) {
     fun cancel() {
         synchronized(lock) { runId++ }
         brain.abort()
+        tools.stopPressing()
         NavService.instance?.hidePanel()
     }
 
@@ -388,7 +402,9 @@ class Agent(private val app: App) {
         try {
             val nav = NavService.instance
             val labels = Apps.installed(app).map { it.label }
-            val system = BrainProtocol.systemPrompt(labels, Hub.recent(), BrainProtocol.now(), nav?.appBehind())
+            val system = BrainProtocol.systemPrompt(
+                labels, Hub.recent(), BrainProtocol.now(), nav?.appBehind(), app.prefs.notes, app.prefs.picks()
+            )
             ui.status("Thinking...")
             val firstLook = if (nav != null) tools.firstLook() else null
             if (!current(mine)) return

@@ -53,6 +53,20 @@ class Prefs(ctx: Context) {
             sp.edit().putInt("mic_source", v).apply()
         }
 
+    /** What the people in this home like, in their own words. Claude uses it to choose for open-ended requests. */
+    var notes: String
+        get() = sp.getString("notes", "") ?: ""
+        set(v) {
+            sp.edit().putString("notes", v.trim().take(MAX_NOTES)).apply()
+        }
+
+    /** The last few things searched for or played, oldest first, so open-ended requests do not repeat them. */
+    fun picks(): List<String> = (sp.getString("picks", "") ?: "").split("\n").filter { it.isNotBlank() }
+
+    fun addPick(query: String) {
+        sp.edit().putString("picks", Picks.add(picks(), query).joinToString("\n")).apply()
+    }
+
     /** True once the user has turned screen control on, so it is put back if Android switches it off. */
     var navWanted: Boolean
         get() = sp.getBoolean("nav_wanted", false)
@@ -83,5 +97,18 @@ class Prefs(ctx: Context) {
         const val DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5"
         const val DEFAULT_SONIOX_MODEL = "stt-rt-v6"
         const val DEFAULT_LANGUAGES = "ur,en"
+        const val MAX_NOTES = 800
+    }
+}
+
+/** The short list of what was searched for or played lately. Pure, so it can be unit tested. */
+object Picks {
+    const val MAX = 10
+
+    fun add(current: List<String>, query: String): List<String> {
+        val clean = query.replace('\n', ' ').trim().take(80)
+        if (clean.isEmpty()) return current
+        // Asking for the same thing again moves it to the end instead of listing it twice.
+        return (current.filter { !it.equals(clean, ignoreCase = true) } + clean).takeLast(MAX)
     }
 }

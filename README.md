@@ -12,6 +12,7 @@ TV Dive is a small Android TV / Google TV app. It listens, turns speech into tex
 - Pause, play, next, rewind
 - Volume up, down, mute
 - Ask a question and read the answer on screen: "aaj kya din hai?"
+- Ask for something without naming it: "koi nayab kisam ki videos dekhao", "kuch acha lagao". Claude picks one specific thing instead of searching for your words. It goes by the notes you wrote about what your family likes (on the phone page) and by the last ten things searched for or played, and it avoids repeating those.
 - With screen control turned on (see below): look at the screen and work the remote for you, step by step. "Abdullah ki profile pe jao", "neeche jao", "screen pe kya hai?"
 
 You speak to the box itself (it has microphones built in), not into the remote.
@@ -108,6 +109,7 @@ It also stops listening by itself when you stop talking.
 The address is shown on the setup screen. It lets you:
 
 - change the keys, the Claude model, the languages and the microphone
+- write a few lines about what your family likes to watch, one line per person if you like
 - type a command instead of saying it (handy for testing)
 - turn screen control on and off, stop a running command, and see the last picture TV Dive took of the screen
 - update the app on the TV to the newest build
@@ -123,7 +125,7 @@ Anyone on your Wi-Fi who has the full address (it contains a random code) can op
 4. `Actions` runs what Claude picked. If Claude answers in words instead, the answer is shown on screen.
 5. With screen control on, Claude also gets `look` and `press`. `AgentLoop` keeps the exchange going: every look or press sends Claude a fresh picture and gives it another turn, up to 14 turns. `NavService` is the part that takes the pictures and presses the buttons.
 
-Your voice goes to Soniox and the text goes to Anthropic. With screen control on, so do pictures of the screen. The keys are stored on the box only. Nothing else is collected.
+Your voice goes to Soniox and the text goes to Anthropic, together with your notes and the list of the last ten things searched for or played. With screen control on, so do pictures of the screen. The keys, the notes and that list are stored on the box only. Nothing else is collected.
 
 ## Not done yet
 

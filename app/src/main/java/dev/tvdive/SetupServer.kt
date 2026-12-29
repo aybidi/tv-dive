@@ -198,11 +198,14 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
             if (cleaned.isNotEmpty()) prefs.languages = cleaned
         }
         form["mic_type"]?.toIntOrNull()?.let { prefs.micType = it }
+        // Unlike the keys, an emptied notes box means the notes should go.
+        form["notes"]?.let { prefs.notes = it }
         AppLog.add(
             "setup",
             "saved from phone: claude key " + (if (prefs.claudeKey.isEmpty()) "missing" else "set") +
                 ", soniox key " + (if (prefs.sonioxKey.isEmpty()) "missing" else "set") +
-                ", model " + prefs.claudeModel + ", languages " + prefs.languages + ", mic type " + prefs.micType
+                ", model " + prefs.claudeModel + ", languages " + prefs.languages + ", mic type " + prefs.micType +
+                ", notes " + prefs.notes.length + " characters"
         )
         Hub.claudeKeyOk = null
         Hub.sonioxKeyOk = null
@@ -308,6 +311,7 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
         .put("soniox_key", prefs.sonioxKey.isNotEmpty())
         .put("claude_model", prefs.claudeModel)
         .put("languages", prefs.languages)
+        .put("notes", prefs.notes.length)
         .put("mic", Hub.micInfo)
         .put("screen_open", Hub.listener != null)
         .put("state", Hub.state)
@@ -327,7 +331,8 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
         sb.append("body{font-family:-apple-system,system-ui,sans-serif;margin:0 auto;padding:18px;max-width:560px;background:#0f1419;color:#e6e9ec}")
         sb.append("h1{font-size:24px;margin:6px 0 2px}h2{font-size:18px;margin:30px 0 4px}")
         sb.append("label{display:block;margin:16px 0 6px;font-size:15px;color:#b6c0ca}")
-        sb.append("input,select{width:100%;box-sizing:border-box;padding:13px;border-radius:10px;border:1px solid #33404d;background:#18212b;color:#fff;font-size:16px}")
+        sb.append("input,select,textarea{width:100%;box-sizing:border-box;padding:13px;border-radius:10px;border:1px solid #33404d;background:#18212b;color:#fff;font-size:16px}")
+        sb.append("textarea{font-family:inherit;line-height:1.4}")
         sb.append("button{margin-top:18px;width:100%;padding:15px;border:0;border-radius:10px;background:#2f8fed;color:#fff;font-size:17px;font-weight:600}")
         sb.append(".ok{color:#6fdc8c}.no{color:#ffb86b}.note{font-size:14px;color:#8f99a3;line-height:1.45}")
         sb.append(".msg{background:#16324a;padding:13px;border-radius:10px;margin:14px 0;line-height:1.45}a{color:#7fd4ff}")
@@ -373,6 +378,13 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
         }
         sb.append("</select>")
         sb.append("<p class=\"note\">Last used: ").append(esc(Hub.micInfo)).append("</p>")
+        sb.append("<label>What your family likes to watch</label>")
+        sb.append("<textarea name=\"notes\" rows=\"5\" dir=\"auto\" maxlength=\"").append(Prefs.MAX_NOTES).append("\" ")
+        sb.append("placeholder=\"Abdullah: new travel destinations, new dishes to cook&#10;Ammi: ...\">")
+        sb.append(esc(prefs.notes)).append("</textarea>")
+        sb.append("<p class=\"note\">Claude reads this when you ask for something open-ended, like &quot;kuch acha lagao&quot;. ")
+        sb.append("One line per person works well. It is sent to Claude with each command, along with the last ")
+        sb.append("ten things searched for or played on this TV.</p>")
         sb.append("<button type=\"submit\">Save and test keys</button></form>")
 
         sb.append("<h2>Try a command</h2>")

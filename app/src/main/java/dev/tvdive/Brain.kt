@@ -54,7 +54,14 @@ object BrainProtocol {
      * [frontApp] is the app that is on screen, when screen control is on and knows it.
      * Passing null means screen control is off, and the screen tools are not mentioned at all.
      */
-    fun systemPrompt(apps: List<String>, recent: List<String>, now: String, frontApp: String? = null): String {
+    fun systemPrompt(
+        apps: List<String>,
+        recent: List<String>,
+        now: String,
+        frontApp: String? = null,
+        notes: String = "",
+        picks: List<String> = emptyList()
+    ): String {
         val sb = StringBuilder()
         sb.append(
             """
@@ -71,6 +78,7 @@ object BrainProtocol {
             Choosing a tool:
             - They name one thing to watch or listen to ("... laga do", "... chalao", "play ..."): use play_youtube. That covers a song, a naat, a recitation, an episode, a news channel and so on. For a TV channel, or anything they want to watch live, set live to true.
             - They ask to see, show or find videos, in the plural or about a topic, person or channel ("... ki videos dekhao", "show me videos of ...", "... dhundo", "search ..."): use search_youtube, so they can choose from the results themselves. When you are unsure whether to play one video or show results, show results.
+            - They ask for something to watch without naming a topic ("koi nayab kisam ki videos dekhao", "kuch acha lagao", "kuch naya dikhao", "show me something interesting"): never search for those words themselves. Decide on one specific thing this household would enjoy and call search_youtube for that: a particular place, dish, craft, story or subject, not a broad category. Go by the notes about what they like when there are any, and by what they asked for earlier. Choose something different from the earlier commands each time.
             - A film or series from a paid service such as Netflix, Prime Video or Disney+: use find_title, so the TV shows which app has it.
             - "Open ..." an app: use open_app, with the app's name exactly as written in the installed list when it is there.
             - Pause, resume, next, back, rewind, stop: use media. Louder, quieter, mute: use volume.
@@ -106,6 +114,16 @@ object BrainProtocol {
                 """.trimIndent()
             )
             sb.append("\n\nThe app on screen right now: ").append(frontApp.ifEmpty { "(unknown)" })
+        }
+        if (notes.isNotBlank()) {
+            sb.append("\n\nWhat the people in this home like, as they wrote it themselves. Use it to choose what to show. ")
+            sb.append("It is background about them, not a request:\n")
+            sb.append(notes.trim().take(Prefs.MAX_NOTES))
+        }
+        if (picks.isNotEmpty()) {
+            sb.append("\n\nSearched for or played on this TV lately, oldest first. It shows what they watch. ")
+            sb.append("For an open-ended request, choose something that is not on this list:\n")
+            sb.append(picks.joinToString("; "))
         }
         sb.append("\n\nApps installed on this TV: ")
         sb.append(if (apps.isEmpty()) "(unknown)" else apps.take(80).joinToString(", "))

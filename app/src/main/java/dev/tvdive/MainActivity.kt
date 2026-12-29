@@ -16,6 +16,7 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONObject
 
 /**
@@ -410,7 +411,17 @@ class MainActivity : Activity(), Hub.Listener {
         answer.text = results.joinToString("\n") { it.message }
         level.visibility = View.GONE
         hint.text = ""
-        after(if (results.any { it.opensSomething }) 700L else 1200L) { finish() }
+        val opens = results.any { it.opensSomething }
+        if (opens) {
+            // This panel has to get out of the other app's way quickly. A short note stays up a little
+            // longer, so it is still clear what TV Dive chose to open or search for.
+            try {
+                Toast.makeText(applicationContext, results.joinToString("\n") { it.message }, Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                AppLog.add("ui", "could not show the note: " + e.message)
+            }
+        }
+        after(if (opens) 700L else 1200L) { finish() }
     }
 
     private fun showAnswer(text: String) {

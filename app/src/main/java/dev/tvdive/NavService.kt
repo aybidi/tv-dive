@@ -565,7 +565,9 @@ class NavService : AccessibilityService() {
             if (failed.isNotEmpty()) {
                 showPanel("Problem", failed.joinToString("\n") { it.message }, problem = true, hideAfterMs = 10000L)
             } else {
-                showPanel("Done", results.joinToString("\n") { it.message }.ifEmpty { said }, problem = false, hideAfterMs = 1800L)
+                // What it chose to open or search for stays up a little longer than a plain "done".
+                val opened = results.any { it.opensSomething }
+                showPanel("Done", results.joinToString("\n") { it.message }.ifEmpty { said }, problem = false, hideAfterMs = if (opened) 4000L else 1800L)
             }
         }
     }

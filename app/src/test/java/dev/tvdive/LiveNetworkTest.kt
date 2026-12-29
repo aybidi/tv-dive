@@ -70,6 +70,28 @@ class LiveNetworkTest {
         }
     }
 
+    @Test
+    fun claudeChoosesSomethingSpecificForAnOpenEndedRequest() {
+        assumeTrue(live())
+        val key = System.getenv("ANTHROPIC_API_KEY") ?: ""
+        assumeTrue(key.isNotEmpty())
+        val notes = "Abdullah: new travel destinations, new dishes to cook"
+        val system = BrainProtocol.systemPrompt(listOf("Netflix", "YouTube"), emptyList(), BrainProtocol.now(), null, notes)
+        val failures = ArrayList<String>()
+        for (model in listOf(Prefs.DEFAULT_CLAUDE_MODEL, "claude-sonnet-5-6")) {
+            val brain = Brain(OkHttpClient(), { key }, { model })
+            for (said in listOf("mujhe youtube par koi nayab kisam ki videos dekhao", "مجھے یوٹیوب پر کوئی نایاب قسم کی ویڈیوز دکھاؤ")) {
+                val reply = brain.send(system, BrainProtocol.firstMessages(said), BrainProtocol.tools())
+                val call = reply.calls.firstOrNull()
+                val query = call?.input?.optString("query", "") ?: ""
+                println(model + " | " + said + " -> " + (call?.name ?: "words: " + reply.text) + " \"" + query + "\"")
+                val literal = listOf("nayab", "نایاب", "rare", "unusual", "unique").any { query.lowercase().contains(it) }
+                if (call?.name != "search_youtube" || query.isBlank() || literal) failures.add("$model: \"$query\"")
+            }
+        }
+        assertEquals(emptyList<String>(), failures)
+    }
+
     /**
      * A made-up "Who's watching?" screen. Like the real YouTube app, it gives no readable labels,
      * so the only way to find Abdullah is to read the picture.
