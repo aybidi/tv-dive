@@ -57,6 +57,7 @@ class LiveNetworkTest {
         val expected = listOf(
             Pair("یوٹیوب کھولو", "open_app"),
             Pair("ARY News laga do", "play_youtube"),
+            Pair("dar e nijaat ki videos dekhao", "search_youtube"),
             Pair("awaz thori kam karo", "volume"),
             Pair("pause", "media"),
             Pair("Netflix pe Stranger Things chalao", "find_title"),

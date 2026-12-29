@@ -41,7 +41,8 @@ object BrainProtocol {
             - If you cannot tell what they want, call say with one short sentence that suggests how to say it.
 
             Choosing a tool:
-            - "Play ..." with no app named: use play_youtube. That covers songs, naats, recitations, dramas, talk shows, news, cricket highlights and so on. For a TV channel, or anything they want to watch live, set live to true.
+            - They name one thing to watch or listen to ("... laga do", "... chalao", "play ..."): use play_youtube. That covers a song, a naat, a recitation, an episode, a news channel and so on. For a TV channel, or anything they want to watch live, set live to true.
+            - They ask to see, show or find videos, in the plural or about a topic, person or channel ("... ki videos dekhao", "show me videos of ...", "... dhundo", "search ..."): use search_youtube, so they can choose from the results themselves. When you are unsure whether to play one video or show results, show results.
             - A film or series from a paid service such as Netflix, Prime Video or Disney+: use find_title, so the TV shows which app has it.
             - "Open ..." an app: use open_app, with the app's name exactly as written in the installed list when it is there.
             - Pause, resume, next, back, rewind, stop: use media. Louder, quieter, mute: use volume.
@@ -71,8 +72,8 @@ object BrainProtocol {
         tools.put(
             tool(
                 "play_youtube",
-                "Find something on YouTube and start playing the best match straight away. Use for songs, naats, " +
-                    "recitations, dramas, talk shows, news, sports highlights, how-to videos, and TV channels that stream on YouTube.",
+                "Find one thing on YouTube and start playing the best match straight away. Use when they ask to play or " +
+                    "put on something specific: a song, a naat, a recitation, an episode, or a TV channel that streams on YouTube.",
                 JSONObject()
                     .put("query", string("What to search for, as a person would type it into YouTube."))
                     .put(
@@ -86,8 +87,9 @@ object BrainProtocol {
         tools.put(
             tool(
                 "search_youtube",
-                "Open YouTube's search results so the user can pick with the remote. Use when they ask to search or browse, " +
-                    "or the request is too vague to choose one video.",
+                "Open YouTube's search results so the user can pick with the remote. Use when they ask to see, show, find " +
+                    "or search videos (for example \"... ki videos dekhao\"), when they name a topic, person or channel rather " +
+                    "than one video, or when the request is too vague to choose one video.",
                 JSONObject().put("query", string("What to search for.")),
                 listOf("query")
             )

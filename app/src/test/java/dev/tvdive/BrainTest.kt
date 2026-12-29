@@ -194,6 +194,8 @@ class BrainTest {
         assertTrue(prompt.contains("play ARY News"))
         assertTrue(prompt.contains("Monday 28 December 2026"))
         assertTrue(prompt.contains("Urdu"))
+        assertTrue(prompt.contains("ki videos dekhao"))
+        assertTrue(prompt.contains("show results"))
         assertFalse(BrainProtocol.systemPrompt(emptyList(), emptyList(), "now").contains("Earlier commands"))
     }
 
