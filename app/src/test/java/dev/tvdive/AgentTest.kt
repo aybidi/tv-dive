@@ -243,6 +243,43 @@ class AgentTest {
     }
 
     @Test
+    fun theScreenAtTheStartGoesWithTheRequest() {
+        val thinker = ScriptedThinker(listOf(reply(use("a", "press", """{"buttons":["right"]}""")), reply(use("b", "done"))))
+        val first = ToolOutcome("App on screen: YouTube", byteArrayOf(1, 2, 3))
+        AgentLoop(thinker, FakeTools()).run("system", BrainProtocol.tools(true), "Abdullah ki profile", { false }, { true }, first) { }
+        val content = thinker.requests[0].getJSONObject(0).getJSONArray("content")
+        assertEquals(3, content.length())
+        assertTrue(content.getJSONObject(0).getString("text").contains("Abdullah ki profile"))
+        assertTrue(content.getJSONObject(1).getString("text").contains("App on screen: YouTube"))
+        assertEquals("image", content.getJSONObject(2).getString("type"))
+        assertEquals("AQID", content.getJSONObject(2).getJSONObject("source").getString("data"))
+    }
+
+    @Test
+    fun withoutScreenControlTheRequestIsJustTheWords() {
+        val thinker = ScriptedThinker(listOf(reply(use("a", "go_home"))))
+        run(thinker, FakeTools())
+        val first = thinker.requests[0].getJSONObject(0)
+        assertTrue(first.get("content") is String)
+        assertFalse(first.toString().contains("image"))
+    }
+
+    @Test
+    fun theFirstPictureIsDroppedOnceNewerOnesExist() {
+        val messages = BrainProtocol.firstMessages("go", "App on screen: Home", byteArrayOf(7))
+        for (i in 1..2) {
+            messages.put(JSONObject().put("role", "assistant").put("content", JSONArray().put(JSONObject().put("type", "tool_use").put("id", "t$i"))))
+            messages.put(JSONObject().put("role", "user").put("content", JSONArray().put(AgentLoop.toolResult("t$i", "screen $i", byteArrayOf(9)))))
+        }
+        AgentLoop.dropOldPictures(messages, 2)
+        val first = messages.getJSONObject(0).getJSONArray("content")
+        assertEquals("text", first.getJSONObject(2).getString("type"))
+        assertTrue(first.getJSONObject(1).getString("text").contains("App on screen: Home"))
+        assertTrue(messages.getJSONObject(2).toString().contains("\"image\""))
+        assertTrue(messages.getJSONObject(4).toString().contains("\"image\""))
+    }
+
+    @Test
     fun aResultWithoutAPictureIsTextOnly() {
         val block = AgentLoop.toolResult("x", "ok", null)
         assertEquals(1, block.getJSONArray("content").length())

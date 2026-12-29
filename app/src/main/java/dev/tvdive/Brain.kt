@@ -84,14 +84,16 @@ object BrainProtocol {
             sb.append(
                 """
                 You can also see and operate the screen, like a person holding the remote:
-                - look gives you a picture of the TV screen as it is now.
+                - With the request you get a picture of the TV screen as it was when the user spoke. "This", "that one", "the second one" and the like refer to what is in it.
                 - press presses remote buttons in order, then gives you a new picture.
+                - look gives you a fresh picture without pressing anything.
                 One item on the screen has the highlight. The arrow buttons move the highlight, ok selects the highlighted item, and back goes back one screen.
 
                 How to operate the screen:
                 - Use the direct tools when they do the whole job: open_app to open an app, play_youtube and search_youtube to reach a video. Operate the screen for what they cannot do, such as choosing a profile, picking an item from a list, or telling the user what is on screen.
-                - Look before you press. The one exception is a plain button request such as "neeche jao" or "wapas jao": for that, call press and done together in one reply.
-                - Move in small steps and read the new picture each time. Find the highlight before you press ok, and check afterwards that the screen changed the way you expected.
+                - Read the picture before you press. Find where the highlight is and count the moves to where it has to go.
+                - Move in small steps and read the new picture each time. Press ok only once the picture shows the highlight on the right item, and check afterwards that the screen changed the way you expected.
+                - For a plain button request such as "neeche jao" or "wapas jao", call press and done together in one reply.
                 - To carry on after opening an app, call look in the same reply as open_app.
                 - When the job is finished, call done. Call say instead only when the user needs to read something.
                 - If it is still not working after several tries, stop and say so.
@@ -245,9 +247,28 @@ object BrainProtocol {
         return JSONObject().put("name", name).put("description", description).put("input_schema", schema)
     }
 
-    /** The first message of an exchange: what the user said. */
-    fun firstMessages(userText: String): JSONArray =
-        JSONArray().put(JSONObject().put("role", "user").put("content", "Transcript of what was said:\n$userText"))
+    /**
+     * The first message of an exchange: what the user said and, with screen control on,
+     * what the screen showed at that moment ([screen] in words, [jpeg] as a picture).
+     */
+    fun firstMessages(userText: String, screen: String? = null, jpeg: ByteArray? = null): JSONArray {
+        val said = "Transcript of what was said:\n$userText"
+        if (screen == null && jpeg == null) {
+            return JSONArray().put(JSONObject().put("role", "user").put("content", said))
+        }
+        val content = JSONArray().put(JSONObject().put("type", "text").put("text", said))
+        content.put(JSONObject().put("type", "text").put("text", "The TV screen when they spoke:\n" + (screen ?: "")))
+        if (jpeg != null) content.put(imageBlock(jpeg))
+        return JSONArray().put(JSONObject().put("role", "user").put("content", content))
+    }
+
+    fun imageBlock(jpeg: ByteArray): JSONObject {
+        val source = JSONObject()
+            .put("type", "base64")
+            .put("media_type", "image/jpeg")
+            .put("data", java.util.Base64.getEncoder().encodeToString(jpeg))
+        return JSONObject().put("type", "image").put("source", source)
+    }
 
     /**
      * [withExtras] adds the settings that keep replies fast (no extended thinking on Haiku, low effort elsewhere).

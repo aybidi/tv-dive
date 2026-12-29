@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
-import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -59,6 +58,7 @@ class AgentLoop(private val thinker: Thinker, private val runner: ToolRunner, pr
     /**
      * [cancelled] is asked between steps. [beginActing] is called once before the first tool runs and
      * may return false to stop (the user left while Claude was still thinking).
+     * [firstLook] is what the screen showed when the user spoke, when screen control is on.
      */
     fun run(
         system: String,
@@ -66,9 +66,10 @@ class AgentLoop(private val thinker: Thinker, private val runner: ToolRunner, pr
         said: String,
         cancelled: () -> Boolean,
         beginActing: () -> Boolean,
+        firstLook: ToolOutcome? = null,
         onStatus: (String) -> Unit
     ): AgentOutcome {
-        val messages = BrainProtocol.firstMessages(said)
+        val messages = BrainProtocol.firstMessages(said, firstLook?.text, firstLook?.jpeg)
         val results = ArrayList<ActionResult>()
         var acting = false
         var turn = 0
@@ -132,13 +133,7 @@ class AgentLoop(private val thinker: Thinker, private val runner: ToolRunner, pr
 
         fun toolResult(id: String, text: String, jpeg: ByteArray?): JSONObject {
             val content = JSONArray().put(JSONObject().put("type", "text").put("text", text))
-            if (jpeg != null) {
-                val source = JSONObject()
-                    .put("type", "base64")
-                    .put("media_type", "image/jpeg")
-                    .put("data", Base64.getEncoder().encodeToString(jpeg))
-                content.put(JSONObject().put("type", "image").put("source", source))
-            }
+            if (jpeg != null) content.put(BrainProtocol.imageBlock(jpeg))
             return JSONObject().put("type", "tool_result").put("tool_use_id", id).put("content", content)
         }
 
@@ -148,19 +143,26 @@ class AgentLoop(private val thinker: Thinker, private val runner: ToolRunner, pr
             for (m in messages.length() - 1 downTo 0) {
                 val message = messages.optJSONObject(m) ?: continue
                 val content = message.optJSONArray("content") ?: continue
-                var hasPicture = false
+                val drop = turnsWithPictures >= keep
+                // A picture sits either straight in the message (the first one) or inside a tool result.
+                var hasPicture = swapPictures(content, drop)
                 for (r in 0 until content.length()) {
                     val inner = content.optJSONObject(r)?.optJSONArray("content") ?: continue
-                    for (b in 0 until inner.length()) {
-                        if (inner.optJSONObject(b)?.optString("type", "") != "image") continue
-                        hasPicture = true
-                        if (turnsWithPictures >= keep) {
-                            inner.put(b, JSONObject().put("type", "text").put("text", "(An older picture was here.)"))
-                        }
-                    }
+                    if (swapPictures(inner, drop)) hasPicture = true
                 }
                 if (hasPicture) turnsWithPictures++
             }
+        }
+
+        /** Returns true when [blocks] holds a picture. With [drop], each picture is swapped for a short note. */
+        private fun swapPictures(blocks: JSONArray, drop: Boolean): Boolean {
+            var found = false
+            for (b in 0 until blocks.length()) {
+                if (blocks.optJSONObject(b)?.optString("type", "") != "image") continue
+                found = true
+                if (drop) blocks.put(b, JSONObject().put("type", "text").put("text", "(An older picture was here.)"))
+            }
+            return found
         }
     }
 }
@@ -235,6 +237,14 @@ class BoxTools(private val app: App) : ToolRunner {
             if (result.opensSomething) lastOpenedAt = System.currentTimeMillis()
             ToolOutcome((if (result.ok) "ok: " else "failed: ") + result.message, null, result)
         }
+    }
+
+    /** What the screen shows as a command starts, for Claude's first turn. Null when screen control is off. */
+    fun firstLook(): ToolOutcome? {
+        val nav = NavService.instance ?: return null
+        // The voice panel is on its way out. Wait for it, so the picture shows the app and not the panel.
+        nav.waitUntilClear(OWN_SCREEN_WAIT_MS)
+        return observe(nav, "")
     }
 
     private fun buttons(input: JSONObject): List<String> {
@@ -380,6 +390,8 @@ class Agent(private val app: App) {
             val labels = Apps.installed(app).map { it.label }
             val system = BrainProtocol.systemPrompt(labels, Hub.recent(), BrainProtocol.now(), nav?.appBehind())
             ui.status("Thinking...")
+            val firstLook = if (nav != null) tools.firstLook() else null
+            if (!current(mine)) return
             val outcome = AgentLoop(brain, tools).run(
                 system, BrainProtocol.tools(nav != null), said,
                 cancelled = { !current(mine) },
@@ -389,6 +401,7 @@ class Agent(private val app: App) {
                         runId == mine
                     }
                 },
+                firstLook = firstLook,
                 onStatus = { text -> if (current(mine)) ui.status(text) }
             )
             when (outcome) {

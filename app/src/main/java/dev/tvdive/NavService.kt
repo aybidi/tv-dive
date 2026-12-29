@@ -300,10 +300,14 @@ class NavService : AccessibilityService() {
     /** Waits until TV Dive's own screen is out of the way. Returns false if it is still in front afterwards. */
     fun waitUntilClear(maxMs: Long): Boolean {
         val deadline = SystemClock.uptimeMillis() + maxMs
+        var waited = false
         while (frontPackage() == packageName) {
             if (SystemClock.uptimeMillis() >= deadline) return false
+            waited = true
             Thread.sleep(120)
         }
+        // The panel fades out for a moment after it has let go of the remote.
+        if (waited) Thread.sleep(CLOSING_MS)
         return true
     }
 
@@ -692,6 +696,7 @@ class NavService : AccessibilityService() {
         /** A status that has not changed for this long means something is stuck, so the panel goes away. */
         private const val STUCK_MS = 120000L
 
+        private const val CLOSING_MS = 350L
         private const val PICTURE_WIDTH = 1280f
         private const val PICTURE_QUALITY = 62
         private const val COLOR_STATUS = 0xFF7FD4FF.toInt()

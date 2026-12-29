@@ -106,39 +106,11 @@ class LiveNetworkTest {
             return ToolOutcome(text, picture())
         }
 
+        /** The pictures are drawn by ci/make_test_screens.py and kept with the tests. */
         private fun picture(): ByteArray {
-            val image = java.awt.image.BufferedImage(1280, 720, java.awt.image.BufferedImage.TYPE_INT_RGB)
-            val g = image.createGraphics()
-            g.color = java.awt.Color(18, 18, 18)
-            g.fillRect(0, 0, 1280, 720)
-            g.color = java.awt.Color.WHITE
-            val picked = chosen
-            if (picked != null) {
-                g.font = java.awt.Font("SansSerif", java.awt.Font.BOLD, 54)
-                g.drawString("YouTube", 80, 120)
-                g.font = java.awt.Font("SansSerif", java.awt.Font.PLAIN, 36)
-                g.drawString("Home   -   signed in as $picked", 80, 200)
-            } else {
-                g.font = java.awt.Font("SansSerif", java.awt.Font.BOLD, 54)
-                g.drawString("Who's watching?", 430, 150)
-                for ((i, name) in names.withIndex()) {
-                    val x = 130 + i * 265
-                    g.color = if (i == highlight) java.awt.Color(70, 70, 70) else java.awt.Color(40, 40, 40)
-                    g.fillRoundRect(x, 260, 220, 220, 30, 30)
-                    if (i == highlight) {
-                        g.color = java.awt.Color.WHITE
-                        g.stroke = java.awt.BasicStroke(8f)
-                        g.drawRoundRect(x - 8, 252, 236, 236, 36, 36)
-                    }
-                    g.color = java.awt.Color.WHITE
-                    g.font = java.awt.Font("SansSerif", java.awt.Font.PLAIN, 34)
-                    g.drawString(name, x + 30, 540)
-                }
-            }
-            g.dispose()
-            val out = java.io.ByteArrayOutputStream()
-            javax.imageio.ImageIO.write(image, "jpg", out)
-            return out.toByteArray()
+            val name = if (chosen != null) "home.jpg" else "picker_$highlight.jpg"
+            val stream = javaClass.getResourceAsStream("/screens/$name") ?: throw IllegalStateException("missing test picture $name")
+            return stream.use { it.readBytes() }
         }
     }
 
@@ -155,7 +127,8 @@ class LiveNetworkTest {
                 listOf("Netflix", "YouTube"), emptyList(), BrainProtocol.now(), "YouTube (com.google.android.youtube.tv)"
             )
             val outcome = try {
-                AgentLoop(brain, screen).run(system, BrainProtocol.tools(true), "Abdullah ki profile pe jao", { false }, { true }, { })
+                val firstLook = screen.run(ToolCall(BrainProtocol.LOOK, org.json.JSONObject()))
+                AgentLoop(brain, screen).run(system, BrainProtocol.tools(true), "Abdullah ki profile pe jao", { false }, { true }, firstLook) { }
             } catch (e: Exception) {
                 println("$model -> " + e.message)
                 println(AppLog.dump())
