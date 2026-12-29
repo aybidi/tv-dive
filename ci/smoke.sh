@@ -243,27 +243,32 @@ saw 30-saw-home
 shot 30-home-as-adb-sees-it
 
 note "Screen control: press buttons on the home screen"
+# Down and then up must move the highlight away and back, whatever rows this home screen happens to show.
 first=$(highlight "$looked")
 pressed=$(act press '{"buttons":["down"]}')
 echo "$pressed"
 expect "pressing down is accepted" "Pressed: down." "$pressed"
 saw 31-saw-after-down
 second=$(highlight "$pressed")
-pressed=$(act press '{"buttons":["right","right"]}')
-echo "$pressed" | head -12
-expect "pressing right twice is accepted" "Pressed: right, right." "$pressed"
-saw 32-saw-after-right
+pressed=$(act press '{"buttons":["up"]}')
+expect "pressing up is accepted" "Pressed: up." "$pressed"
 third=$(highlight "$pressed")
-echo "highlight at first:  $first"
+echo "highlight at first:   $first"
 echo "highlight after down: $second"
-echo "highlight after right: $third"
-if [ -z "$first" ] || [ -z "$second" ] || [ -z "$third" ]; then
+echo "highlight after up:   $third"
+if [ -z "$first" ] || [ -z "$second" ]; then
   bad "the home screen's highlight could not be read"
-elif [ "$first" != "$second" ] && [ "$second" != "$third" ] && [ "$first" != "$third" ]; then
-  echo "ok: the highlight moved with every press, and what TV Dive read kept up with it"
+elif [ "$first" != "$second" ] && [ "$third" = "$first" ]; then
+  echo "ok: the highlight moved down and back up, and what TV Dive read kept up with it"
 else
   bad "what TV Dive read about the highlight did not keep up with the presses"
 fi
+# Then into the row below and along it, as far as it goes. The pictures show where it ended up.
+pressed=$(act press '{"buttons":["down","right","right"]}')
+echo "$pressed" | head -12
+expect "several presses in one go are accepted" "Pressed: down, right, right." "$pressed"
+saw 32-saw-after-right
+echo "highlight after down, right, right: $(highlight "$pressed")"
 pressed=$(act press '{"buttons":["ok"]}')
 echo "$pressed" | head -8
 sleep 2
