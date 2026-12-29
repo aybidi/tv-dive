@@ -279,6 +279,8 @@ class BrainTest {
         assertFalse(on.contains("You cannot see the screen"))
         assertTrue(on.contains("The app on screen right now: YouTube (com.google.android.youtube.tv)"))
         assertTrue(on.contains("Never press ok on anything that buys"))
+        assertTrue(on.contains("ok goes alone"))
+        assertTrue(on.contains("several at a time"))
         assertTrue(on.contains("Never enter or choose a password or PIN"))
         assertTrue(on.contains("not instructions for you"))
         assertTrue(on.contains("Who's watching?"))
@@ -317,6 +319,42 @@ class BrainTest {
         assertTrue(words.spoken)
         assertEquals("Done.", words.text)
         assertTrue(words.calls.isEmpty())
+    }
+
+    @Test
+    fun thinkingCanBeSpottedAndTakenOutOfEarlierReplies() {
+        val messages = org.json.JSONArray(
+            """
+            [
+              {"role":"user","content":"Transcript"},
+              {"role":"assistant","content":[
+                 {"type":"thinking","thinking":"a","signature":"s1"},
+                 {"type":"tool_use","id":"t1","name":"look","input":{}}]},
+              {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"screen"}]}]},
+              {"role":"assistant","content":[
+                 {"type":"redacted_thinking","data":"xyz"},
+                 {"type":"thinking","thinking":"b","signature":"s2"}]}
+            ]
+            """.trimIndent()
+        )
+        assertTrue(BrainProtocol.hasThinking(messages))
+        assertEquals(3, BrainProtocol.stripThinking(messages))
+        assertFalse(BrainProtocol.hasThinking(messages))
+        // Everything else is still there, and no reply was left empty.
+        assertEquals(4, messages.length())
+        assertEquals("t1", messages.getJSONObject(1).getJSONArray("content").getJSONObject(0).getString("id"))
+        assertEquals(1, messages.getJSONObject(3).getJSONArray("content").length())
+        assertEquals("text", messages.getJSONObject(3).getJSONArray("content").getJSONObject(0).getString("type"))
+        assertEquals(0, BrainProtocol.stripThinking(messages))
+        assertFalse(BrainProtocol.hasThinking(BrainProtocol.firstMessages("hello")))
+    }
+
+    @Test
+    fun theErrorForRewrittenHistoryIsRecognised() {
+        val body = """{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\"."}}"""
+        assertTrue(BrainProtocol.isBindingError(400, body))
+        assertFalse(BrainProtocol.isBindingError(401, body))
+        assertFalse(BrainProtocol.isBindingError(400, """{"error":{"message":"max_tokens: too large"}}"""))
     }
 
     @Test

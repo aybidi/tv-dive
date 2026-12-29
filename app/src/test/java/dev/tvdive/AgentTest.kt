@@ -279,6 +279,89 @@ class AgentTest {
         assertTrue(messages.getJSONObject(4).toString().contains("\"image\""))
     }
 
+    /**
+     * Behaves like the real API in one respect: every reply carries thinking, and a later request is
+     * turned down if anything before that thinking is no longer what it was.
+     */
+    private class BindingThinker(private val steps: Int) : Thinker {
+        private val bound = ArrayList<Pair<Int, String>>()
+        var requests = 0
+        var lastMessages = JSONArray()
+
+        override fun send(system: String, messages: JSONArray, tools: JSONArray): BrainReply {
+            requests++
+            for ((length, before) in bound) {
+                if (before(messages, length) != before) {
+                    throw BrainException("Invalid `signature` in `thinking` block. The block is bound to a different conversation.")
+                }
+            }
+            bound.add(Pair(messages.length(), before(messages, messages.length())))
+            lastMessages = JSONArray(messages.toString())
+            val tool = if (requests > steps) {
+                """{"type":"tool_use","id":"d$requests","name":"done","input":{}}"""
+            } else {
+                """{"type":"tool_use","id":"p$requests","name":"press","input":{"buttons":["left"]}}"""
+            }
+            return BrainProtocol.parseResponse("""{"content":[{"type":"thinking","thinking":"hm","signature":"s$requests"},$tool]}""")
+        }
+
+        private fun before(messages: JSONArray, length: Int): String {
+            val sb = StringBuilder()
+            for (i in 0 until length) sb.append(messages.get(i).toString()).append('\n')
+            return sb.toString()
+        }
+    }
+
+    @Test
+    fun aLongJobWithAThinkingModelRunsToTheEnd() {
+        // The real failure: after two steps the oldest picture was swapped out, which changed the
+        // conversation that the first reply's thinking was tied to, and the API rejected the third request.
+        val thinker = BindingThinker(steps = 7)
+        val first = ToolOutcome("App on screen: YouTube", byteArrayOf(1, 2, 3))
+        val outcome = AgentLoop(thinker, FakeTools()).run("system", BrainProtocol.tools(true), "meri liked videos par jana", { false }, { true }, first) { }
+        assertTrue(outcome is AgentOutcome.Finished)
+        assertEquals(8, thinker.requests)
+        // Nothing was taken out along the way: the first picture and all seven later ones are still there.
+        val text = thinker.lastMessages.toString()
+        assertEquals(8, text.split("\"type\":\"image\"").size - 1)
+        assertFalse(text.contains("An older picture was here"))
+    }
+
+    @Test
+    fun withoutThinkingOlderPicturesAreStillSwappedOut() {
+        val thinker = ScriptedThinker(listOf(reply(use("a", "look")), reply(use("b", "look")), reply(use("c", "look")), reply(use("d", "done"))))
+        val first = ToolOutcome("App on screen: YouTube", byteArrayOf(1, 2, 3))
+        AgentLoop(thinker, FakeTools()).run("system", BrainProtocol.tools(true), "dekho", { false }, { true }, first) { }
+        val last = thinker.requests.last().toString()
+        assertEquals(2, last.split("\"type\":\"image\"").size - 1)
+        assertTrue(last.contains("An older picture was here"))
+    }
+
+    @Test
+    fun okIsOnlyEverPressedByItself() {
+        fun plan(vararg buttons: String) = PressPlan.of(buttons.toList(), 8)
+        assertEquals(listOf("down", "down"), plan("down", "down").now)
+        assertEquals("", plan("down", "down").note)
+        assertEquals(listOf("ok"), plan("ok").now)
+        assertEquals("", plan("ok").note)
+        assertEquals(listOf("back"), plan("back").now)
+
+        val arrowsThenOk = plan("down", "right", "ok")
+        assertEquals(listOf("down", "right"), arrowsThenOk.now)
+        assertEquals(PressPlan.OK_HELD_BACK, arrowsThenOk.note)
+
+        val okThenArrows = plan("ok", "down", "ok")
+        assertEquals(listOf("ok"), okThenArrows.now)
+        assertEquals(PressPlan.REST_HELD_BACK, okThenArrows.note)
+
+        assertEquals(listOf("down"), plan("down", "ok", "down", "ok").now)
+        assertEquals(8, PressPlan.of(List(12) { "left" }, 8).now.size)
+        // ok hiding beyond the limit is cut off with the rest.
+        assertEquals(8, PressPlan.of(List(8) { "left" } + "ok", 8).now.size)
+        assertEquals("", PressPlan.of(List(8) { "left" } + "ok", 8).note)
+        assertTrue(PressPlan.of(emptyList(), 8).now.isEmpty())
+    }
+
     @Test
     fun aResultWithoutAPictureIsTextOnly() {
         val block = AgentLoop.toolResult("x", "ok", null)

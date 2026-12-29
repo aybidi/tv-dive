@@ -100,7 +100,9 @@ object BrainProtocol {
                 How to operate the screen:
                 - Use the direct tools when they do the whole job: open_app to open an app, play_youtube and search_youtube to reach a video. Operate the screen for what they cannot do, such as choosing a profile, picking an item from a list, or telling the user what is on screen.
                 - Read the picture before you press. Find where the highlight is and count the moves to where it has to go.
-                - Move in small steps and read the new picture each time. Press ok only once the picture shows the highlight on the right item, and check afterwards that the screen changed the way you expected.
+                - Arrows can go several at a time. To cross a long row or list, put the same arrow in one press call as many times as it takes (up to 8), not one press per call.
+                - ok goes alone. First move the highlight, then read the new picture to make sure the highlight is on the right item, then call press with only ok. If you send ok together with other buttons, ok is left out. After ok, check that the screen changed the way you expected.
+                - A menu at the edge of the screen, such as the column of icons on the left in YouTube, opens when the highlight moves onto it, and then shows the names of its items. Read those names instead of guessing from the icons.
                 - For a plain button request such as "neeche jao" or "wapas jao", call press and done together in one reply.
                 - To carry on after opening an app, call look in the same reply as open_app.
                 - When the job is finished, call done. Call say instead only when the user needs to read something.
@@ -227,7 +229,8 @@ object BrainProtocol {
                 tool(
                     PRESS,
                     "Press buttons on the remote, one after another, then get a new picture of the screen. " +
-                        "Arrows move the highlight, ok selects the highlighted item, back goes back one screen.",
+                        "Arrows move the highlight, ok selects the highlighted item, back goes back one screen. " +
+                        "Arrows and back can be sent several at a time. ok is only pressed when it is the only button in the call.",
                     JSONObject().put(
                         "buttons",
                         JSONObject().put("type", "array")
@@ -278,6 +281,53 @@ object BrainProtocol {
         content.put(JSONObject().put("type", "text").put("text", "The TV screen when they spoke:\n" + (screen ?: "")))
         if (jpeg != null) content.put(imageBlock(jpeg))
         return JSONArray().put(JSONObject().put("role", "user").put("content", content))
+    }
+
+    /** True once any earlier reply in [messages] carries Claude's thinking. From then on the history must not be rewritten. */
+    fun hasThinking(messages: JSONArray): Boolean {
+        for (m in 0 until messages.length()) {
+            val message = messages.optJSONObject(m) ?: continue
+            if (message.optString("role", "") != "assistant") continue
+            val content = message.optJSONArray("content") ?: continue
+            for (b in 0 until content.length()) {
+                if (isThinking(content.optJSONObject(b))) return true
+            }
+        }
+        return false
+    }
+
+    private fun isThinking(block: JSONObject?): Boolean {
+        val type = block?.optString("type", "") ?: return false
+        return type == "thinking" || type == "redacted_thinking"
+    }
+
+    /**
+     * The API ties each piece of thinking to the conversation before it and rejects a request in which
+     * that conversation has changed. This is its error for that case.
+     */
+    fun isBindingError(code: Int, body: String): Boolean =
+        code == 400 && body.contains("thinking") && body.contains("bound to a different conversation")
+
+    /**
+     * Takes Claude's thinking out of every earlier reply, which is what the API asks for after a binding
+     * error. Everything else stays. Returns how many pieces were removed.
+     */
+    fun stripThinking(messages: JSONArray): Int {
+        var removed = 0
+        for (m in 0 until messages.length()) {
+            val message = messages.optJSONObject(m) ?: continue
+            if (message.optString("role", "") != "assistant") continue
+            val content = message.optJSONArray("content") ?: continue
+            val kept = JSONArray()
+            for (b in 0 until content.length()) {
+                val block = content.opt(b)
+                if (isThinking(block as? JSONObject)) removed++ else kept.put(block)
+            }
+            // A reply may not be empty.
+            if (kept.length() == 0) kept.put(JSONObject().put("type", "text").put("text", "(nothing to add)"))
+            message.put("content", kept)
+        }
+        return removed
     }
 
     fun imageBlock(jpeg: ByteArray): JSONObject {
@@ -420,6 +470,7 @@ class Brain(http: OkHttpClient, private val key: () -> String, private val model
 
         var attempt = remembered
         var message = "Claude could not be reached."
+        var strippedThinking = false
         while (true) {
             val body = BrainProtocol.requestBody(modelName, system, messages, tools, BrainProtocol.attemptHasExtras(attempt))
             val started = System.currentTimeMillis()
@@ -443,6 +494,14 @@ class Brain(http: OkHttpClient, private val key: () -> String, private val model
             }
             message = BrainProtocol.errorMessage(code, text, modelName)
             AppLog.add("claude", "the API said: " + BrainProtocol.errorDetail(text).ifEmpty { text.take(200) })
+            if (!strippedThinking && BrainProtocol.isBindingError(code, text)) {
+                // Should not happen, because the history is only ever added to. If it does, do what the
+                // API asks: send the same request again without the earlier thinking.
+                strippedThinking = true
+                val removed = BrainProtocol.stripThinking(messages)
+                AppLog.add("claude", "sending again without $removed earlier pieces of thinking")
+                if (removed > 0) continue
+            }
             attempt = BrainProtocol.nextAttempt(attempt, code) ?: break
         }
         throw BrainException(message)

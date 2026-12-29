@@ -122,13 +122,17 @@ class AgentLoop(private val thinker: Thinker, private val runner: ToolRunner, pr
             }
             messages.put(JSONObject().put("role", "assistant").put("content", reply.content))
             messages.put(JSONObject().put("role", "user").put("content", toolResults))
-            dropOldPictures(messages, PICTURES_KEPT)
+            // Claude's thinking is tied to the exact conversation it was produced in. Once a reply has
+            // carried thinking, nothing before it may change, or the API turns the next request down.
+            // So older pictures are only swapped out while no thinking is in play, which in practice
+            // means Haiku, the one model that is asked not to think.
+            if (!BrainProtocol.hasThinking(messages)) dropOldPictures(messages, PICTURES_KEPT)
             onStatus("Thinking...")
         }
     }
 
     companion object {
-        const val MAX_TURNS = 14
+        const val MAX_TURNS = 20
         const val PICTURES_KEPT = 2
 
         fun toolResult(id: String, text: String, jpeg: ByteArray?): JSONObject {
@@ -163,6 +167,32 @@ class AgentLoop(private val thinker: Thinker, private val runner: ToolRunner, pr
                 if (drop) blocks.put(b, JSONObject().put("type", "text").put("text", "(An older picture was here.)"))
             }
             return found
+        }
+    }
+}
+
+/**
+ * Decides which of the requested buttons are pressed in one go. Pure, so it can be unit tested.
+ *
+ * Arrows and back may come several at a time. OK is only ever pressed by itself, so that it lands on a
+ * highlight that Claude has seen in a picture, never on wherever a run of arrows happened to end.
+ */
+object PressPlan {
+    class Plan(val now: List<String>, val note: String)
+
+    const val OK_HELD_BACK = "ok was NOT pressed. TV Dive presses ok only by itself. Check in this picture that the " +
+        "highlight is on the right item, then call press with ok alone."
+
+    const val REST_HELD_BACK = "Only ok was pressed. The buttons after it were left out, because ok may have changed the screen. " +
+        "Read this picture before pressing more."
+
+    fun of(buttons: List<String>, max: Int): Plan {
+        val wanted = buttons.take(max)
+        val okAt = wanted.indexOf("ok")
+        return when {
+            okAt < 0 || wanted.size == 1 -> Plan(wanted, "")
+            okAt == 0 -> Plan(listOf("ok"), REST_HELD_BACK)
+            else -> Plan(wanted.subList(0, okAt), OK_HELD_BACK)
         }
     }
 }
@@ -229,7 +259,7 @@ class BoxTools(private val app: App) : ToolRunner {
 
     override fun describe(call: ToolCall): String = when (call.name) {
         BrainProtocol.LOOK -> "Looking at the screen..."
-        BrainProtocol.PRESS -> "Pressing " + buttons(call.input).joinToString(", ")
+        BrainProtocol.PRESS -> "Pressing " + PressPlan.of(buttons(call.input), MAX_BUTTONS).now.joinToString(", ")
         "open_app" -> "Opening " + call.input.optString("app", "the app")
         "play_youtube" -> "Finding \"" + call.input.optString("query", "") + "\""
         "search_youtube" -> "Searching YouTube"
@@ -287,9 +317,10 @@ class BoxTools(private val app: App) : ToolRunner {
         if (!nav.waitUntilClear(OWN_SCREEN_WAIT_MS)) {
             return ToolOutcome("failed: TV Dive's own screen is open, so there is no app behind it to press buttons in.")
         }
+        val plan = PressPlan.of(buttons, MAX_BUTTONS)
         val pressed = ArrayList<String>()
         val stopsAtStart = stops
-        for (button in buttons.take(MAX_BUTTONS)) {
+        for (button in plan.now) {
             if (stops != stopsAtStart) return ToolOutcome("failed: the user stopped this. Pressed before stopping: " + pressed.joinToString(", ") + ".")
             // Checked before every press, because the press before may have changed what is in front.
             val refusal = refusal(nav, button)
@@ -305,8 +336,8 @@ class BoxTools(private val app: App) : ToolRunner {
             pressed.add(button)
             Thread.sleep(if (button == "ok" || button == "back") AFTER_OK_MS else AFTER_ARROW_MS)
         }
-        AppLog.add("nav", "pressed " + pressed.joinToString(", ") + " in " + nav.frontPackage())
-        return observe(nav, "Pressed: " + pressed.joinToString(", ") + ".\n")
+        AppLog.add("nav", "pressed " + pressed.joinToString(", ") + " in " + nav.frontPackage() + (if (plan.note.isEmpty()) "" else " (held some back)"))
+        return observe(nav, "Pressed: " + pressed.joinToString(", ") + ".\n" + (if (plan.note.isEmpty()) "" else plan.note + "\n"))
     }
 
     /** Why this button must not be pressed right now, or null when it may be. These limits hold whatever Claude asks. */

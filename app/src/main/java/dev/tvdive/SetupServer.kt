@@ -368,6 +368,7 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
             sb.append(">").append(esc(label)).append("</option>")
         }
         sb.append("</select>")
+        sb.append("<p class=\"note\">Sonnet finds its way around inside apps better. Haiku is faster for simple commands.</p>")
         sb.append("<label>Languages you will speak (codes with commas)</label>")
         sb.append("<input name=\"languages\" autocapitalize=\"off\" value=\"").append(esc(prefs.languages)).append("\">")
         sb.append("<label>Microphone</label><select name=\"mic_type\">")

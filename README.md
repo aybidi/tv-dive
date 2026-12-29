@@ -86,6 +86,7 @@ If the box has no Wireless debugging in the list, it runs an older Android. Turn
 These limits are checked by the app itself, whatever Claude asks for:
 
 - It does not press buttons in Settings, the Play Store, Google sign-in screens or system dialogs. Only Back works there.
+- It presses OK only by itself, after a picture has shown where the highlight is. OK sent together with arrows is left out.
 - It does not press OK on a screen that has a password or PIN box.
 - It does not press OK on an item whose label says buy, rent, subscribe, pay, install, delete, sign in or sign out, or shows a price. It leaves the highlight there for you.
 
@@ -123,7 +124,7 @@ Anyone on your Wi-Fi who has the full address (it contains a random code) can op
 2. `SonioxClient` streams the sound to Soniox and gets words back as you speak (Urdu and English, mixed is fine).
 3. `Brain` sends the words to Claude with a short list of tools: open an app, play on YouTube, search, media keys, volume, home.
 4. `Actions` runs what Claude picked. If Claude answers in words instead, the answer is shown on screen.
-5. With screen control on, Claude also gets `look` and `press`. `AgentLoop` keeps the exchange going: every look or press sends Claude a fresh picture and gives it another turn, up to 14 turns. `NavService` is the part that takes the pictures and presses the buttons.
+5. With screen control on, Claude also gets `look` and `press`. `AgentLoop` keeps the exchange going: every look or press sends Claude a fresh picture and gives it another turn, up to 20 turns. The conversation is only ever added to, because Claude's thinking is tied to the exact conversation it was produced in and the API rejects a request whose earlier part has changed. `NavService` is the part that takes the pictures and presses the buttons.
 
 Your voice goes to Soniox and the text goes to Anthropic, together with your notes and the list of the last ten things searched for or played. With screen control on, so do pictures of the screen. The keys, the notes and that list are stored on the box only. Nothing else is collected.
 

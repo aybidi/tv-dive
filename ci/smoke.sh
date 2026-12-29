@@ -269,8 +269,15 @@ echo "$pressed" | head -12
 expect "several presses in one go are accepted" "Pressed: down, right, right." "$pressed"
 saw 32-saw-after-right
 echo "highlight after down, right, right: $(highlight "$pressed")"
+# OK is never pressed in the same go as arrows: the arrow is pressed, OK waits for a look.
+held=$(act press '{"buttons":["left","ok"]}')
+echo "$held" | head -3
+expect "the arrow before ok is pressed" "Pressed: left." "$held"
+expect "ok sent together with an arrow is held back" "ok was NOT pressed" "$held"
+if echo "$held" | grep -q "Context Menu"; then bad "ok was pressed although it came with an arrow"; else echo "ok: nothing was selected"; fi
 pressed=$(act press '{"buttons":["ok"]}')
 echo "$pressed" | head -8
+expect "ok by itself is pressed" "Pressed: ok." "$pressed"
 sleep 2
 saw 33-saw-after-ok
 front
