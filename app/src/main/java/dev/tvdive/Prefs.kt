@@ -126,7 +126,7 @@ class Prefs(ctx: Context) {
             sp.edit().putLong("last_use_at", v).apply()
         }
 
-    /** Adds one to a count that goes into the next check-in: commands, problems, stopped, notes, dropped. */
+    /** Adds one to a count that goes into the next check-in: listens, commands, problems, stopped, notes, dropped. */
     @Synchronized
     fun bump(counter: String) {
         sp.edit().putInt("n_$counter", sp.getInt("n_$counter", 0) + 1).apply()
@@ -235,7 +235,7 @@ class Prefs(ctx: Context) {
         const val MAX_NOTES = 800
         const val DEFAULT_CARETAKER = "Abdullah"
         const val MAX_NAME = 30
-        val COUNTERS = listOf("commands", "problems", "stopped", "notes", "dropped")
+        val COUNTERS = listOf("listens", "commands", "problems", "stopped", "notes", "dropped")
     }
 }
 

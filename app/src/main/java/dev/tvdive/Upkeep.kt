@@ -204,6 +204,7 @@ class Upkeep(private val app: App) {
             updateNote = prefs.updateNote,
             previousVersion = prefs.previousVersion,
             updatedAtMs = prefs.updatedAt,
+            listens = prefs.counted("listens"),
             commands = prefs.counted("commands"),
             problems = prefs.counted("problems"),
             stopped = prefs.counted("stopped"),

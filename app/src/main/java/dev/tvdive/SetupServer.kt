@@ -351,6 +351,12 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
             Thread({ throw IllegalStateException("A crash made on purpose by the emulator test") }, "tvdive-test-crash").start()
             return "crashing"
         }
+        if (form["show_note"] == "1") {
+            // Puts the "your note was taken" words on the TV the way a real command would, to see how they look.
+            val nav = NavService.instance ?: return "screen control is off"
+            nav.ui("").finished(listOf(ActionResult(true, Notes.saved(prefs.caretaker), false, readable = true)))
+            return "shown"
+        }
         if (form["upkeep"] == "1") return app.upkeep.run("test", form["hour"]?.toIntOrNull())
         return "ok"
     }

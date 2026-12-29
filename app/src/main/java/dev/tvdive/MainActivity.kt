@@ -240,6 +240,7 @@ class MainActivity : Activity(), Hub.Listener {
         setState(State.LISTENING)
         // Someone is at the TV. An update that is waiting holds off for a while.
         prefs.lastUseAt = System.currentTimeMillis()
+        prefs.bump("listens")
         heardText = ""
         micSilent = false
         setupPanel.visibility = View.GONE

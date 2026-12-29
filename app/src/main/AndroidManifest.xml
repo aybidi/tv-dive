@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- So the hourly upkeep (send reports, check in, update at night) is still scheduled after the box restarts. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Android asks for this before it will schedule a job that waits for the internet. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!--
       Lets TV Dive switch its own screen control on and off. Android never gives this to an app by itself:
       it has to be granted once from a computer (see the README).

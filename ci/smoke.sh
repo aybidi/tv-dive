@@ -441,6 +441,8 @@ if [ -n "$checkin" ]; then
   expect "it says automatic updates are wanted" "True" "$(jget "$checkin" auto_update)"
   commands=$(jget "$checkin" since_last_checkin.commands)
   if [ "${commands:-0}" -ge 1 ]; then echo "ok: it counted $commands commands"; else bad "the check-in counted no commands"; fi
+  presses=$(jget "$checkin" since_last_checkin.button_presses)
+  if [ "${presses:-0}" -ge 1 ]; then echo "ok: it counted $presses presses of the button"; else bad "the check-in counted no presses of the button"; fi
   problems=$(jget "$checkin" since_last_checkin.problems)
   if [ "${problems:-0}" -ge 1 ]; then echo "ok: it counted $problems problems"; else bad "the check-in counted no problems"; fi
 else
@@ -465,7 +467,7 @@ if [ "$after" -gt "$before" ]; then
   cat "$report"; echo
   expect "it has what was said" "Abdullah ki profile pe jao" "$(jget "$report" said)"
   expect "it has the error" "Claude did not accept the API key" "$(jget "$report" detail)"
-  expect "it names the app on screen" "(" "$(jget "$report" app_on_screen)"
+  expect "it names the app on screen" "launcher" "$(jget "$report" app_on_screen)"
   expect "it has the command from before, and how that one ended" "YouTube kholo" "$(jget "$report" earlier)"
   picture=$(jget "$report" picture)
   if [ -n "$picture" ] && is_jpeg "$(dirname "$report")/$picture"; then
@@ -503,6 +505,12 @@ if [ -n "$report" ]; then
 else
   bad "no note arrived"
 fi
+
+expect "the words for the person at the TV can be shown" "shown" "$(debug --data-urlencode "show_note=1")"
+sleep 1
+shot 43-note-taken-on-the-tv
+expect "the TV says that the note was taken" "Abdullah will be told" "$(status)"
+sleep 1
 
 note "Reports: a picture of Settings is never sent"
 echo "open Settings -> $(act open_app '{"app":"Settings"}')"

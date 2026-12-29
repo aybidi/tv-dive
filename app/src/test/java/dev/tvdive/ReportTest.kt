@@ -163,7 +163,7 @@ class ReportTest {
             claudeKeySetMs = evening - 30 * 3600000L,
             autoUpdate = true, canInstall = false, updateNote = "Updated from version 0.2.18 to 0.2.19.",
             previousVersion = "0.2.18", updatedAtMs = evening - 3600000L,
-            commands = 14, problems = 2, stopped = 1, notes = 1, dropped = 0,
+            listens = 17, commands = 14, problems = 2, stopped = 1, notes = 1, dropped = 0,
             lastUseMs = evening - 600000L, waiting = 3, upHours = 31
         )
         val json = ReportFormat.checkinJson(checkin, box, newYork, secrets)
@@ -177,6 +177,7 @@ class ReportTest {
         assertEquals("0.2.18", json.getString("previous_version"))
         assertEquals("2026-12-30T20:14:03-05:00", json.getString("updated_at"))
         val counts = json.getJSONObject("since_last_checkin")
+        assertEquals(17, counts.getInt("button_presses"))
         assertEquals(14, counts.getInt("commands"))
         assertEquals(2, counts.getInt("problems"))
         assertEquals(1, counts.getInt("stopped"))
@@ -190,7 +191,7 @@ class ReportTest {
 
     @Test
     fun aBoxThatWasNeverUsedOrUpdatedSaysSoPlainly() {
-        val checkin = Checkin(evening, "ok", "ok", 0L, true, true, "", "", 0L, 0, 0, 0, 0, 0, 0L, 0, 2)
+        val checkin = Checkin(evening, "ok", "ok", 0L, true, true, "", "", 0L, 0, 0, 0, 0, 0, 0, 0L, 0, 2)
         val json = ReportFormat.checkinJson(checkin, box, newYork, secrets)
         assertEquals("", json.getString("last_use"))
         assertEquals("", json.getString("claude_key_set"))

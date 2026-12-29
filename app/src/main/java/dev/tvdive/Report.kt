@@ -50,6 +50,9 @@ class Checkin(
     val updateNote: String,
     val previousVersion: String,
     val updatedAtMs: Long,
+    /** How often the button was pressed to speak. */
+    val listens: Int,
+    /** How many of those became a command for Claude. */
     val commands: Int,
     val problems: Int,
     val stopped: Int,
@@ -198,6 +201,7 @@ object ReportFormat {
         out.put(
             "since_last_checkin",
             JSONObject()
+                .put("button_presses", checkin.listens)
                 .put("commands", checkin.commands)
                 .put("problems", checkin.problems)
                 .put("stopped", checkin.stopped)
