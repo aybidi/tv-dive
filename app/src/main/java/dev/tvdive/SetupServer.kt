@@ -422,7 +422,7 @@ class SetupServer(private val app: App, private val prefs: Prefs, private val ht
         sb.append("input,select,textarea{width:100%;box-sizing:border-box;padding:13px;border-radius:10px;border:1px solid #33404d;background:#18212b;color:#fff;font-size:16px}")
         sb.append("textarea{font-family:inherit;line-height:1.4}")
         sb.append("button{margin-top:18px;width:100%;padding:15px;border:0;border-radius:10px;background:#2f8fed;color:#fff;font-size:17px;font-weight:600}")
-        sb.append(".ok{color:#6fdc8c}.no{color:#ffb86b}.note{font-size:14px;color:#8f99a3;line-height:1.45}")
+        sb.append(".ok{color:#6fdc8c}.no{color:#ffb86b}.note{font-size:14px;color:#8f99a3;line-height:1.45}.note.no{color:#ffb86b}")
         sb.append(".msg{background:#16324a;padding:13px;border-radius:10px;margin:14px 0;line-height:1.45}a{color:#7fd4ff}")
         sb.append("button.quiet{background:#2a3644}ol.note{padding-left:20px}ol.note li{margin:8px 0}")
         sb.append("pre{background:#18212b;border:1px solid #33404d;border-radius:10px;padding:12px;font-size:13px;overflow-x:auto;line-height:1.7}")
